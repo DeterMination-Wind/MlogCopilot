@@ -1,0 +1,78 @@
+package mlogcopilot.agent;
+
+import mlogcopilot.game.GameSnapshot;
+import mlogcopilot.game.GameToolRegistry;
+import mlogcopilot.llm.LlmProvider;
+
+public final class AgentRequest{
+    public final AgentTask task;
+    public final String prompt;
+    public final String currentCode;
+    public final boolean privileged;
+    public final GameSnapshot snapshot;
+    public final LlmProvider provider;
+    public final String endpoint;
+    public final String apiKey;
+    public final String model;
+    public final int maxOutputTokens;
+    public final Double temperature;
+    public final boolean thinkingEnabled;
+    public final String reasoningEffort;
+    public final AgentLimits limits;
+    public final GameToolRegistry tools;
+
+    private AgentRequest(Builder builder){
+        task = builder.task;
+        prompt = builder.prompt;
+        currentCode = builder.currentCode;
+        privileged = builder.privileged;
+        snapshot = builder.snapshot == null ? GameSnapshot.empty() : builder.snapshot;
+        provider = builder.provider;
+        endpoint = builder.endpoint;
+        apiKey = builder.apiKey;
+        model = builder.model;
+        maxOutputTokens = builder.maxOutputTokens;
+        temperature = builder.temperature;
+        thinkingEnabled = builder.thinkingEnabled;
+        reasoningEffort = builder.reasoningEffort;
+        limits = builder.limits == null ? AgentLimits.defaults() : builder.limits;
+        tools = builder.tools == null ? new GameToolRegistry() : builder.tools;
+    }
+
+    public static Builder builder(){ return new Builder(); }
+
+    public static final class Builder{
+        private AgentTask task = AgentTask.GENERATE;
+        private String prompt = "";
+        private String currentCode = "";
+        private boolean privileged;
+        private GameSnapshot snapshot;
+        private LlmProvider provider;
+        private String endpoint = "";
+        private String apiKey = "";
+        private String model = "";
+        private int maxOutputTokens = 4096;
+        private Double temperature;
+        private boolean thinkingEnabled = true;
+        private String reasoningEffort = "auto";
+        private AgentLimits limits;
+        private GameToolRegistry tools;
+
+        public Builder task(AgentTask value){ task = value == null ? AgentTask.GENERATE : value; return this; }
+        public Builder prompt(String value){ prompt = value == null ? "" : value; return this; }
+        public Builder currentCode(String value){ currentCode = value == null ? "" : value; return this; }
+        public Builder privileged(boolean value){ privileged = value; return this; }
+        public Builder snapshot(GameSnapshot value){ snapshot = value; return this; }
+        public Builder provider(LlmProvider value){ provider = value; return this; }
+        public Builder endpoint(String value){ endpoint = value == null ? "" : value; return this; }
+        public Builder apiKey(String value){ apiKey = value == null ? "" : value; return this; }
+        public Builder model(String value){ model = value == null ? "" : value; return this; }
+        public Builder maxOutputTokens(int value){ maxOutputTokens = Math.max(1, value); return this; }
+        public Builder temperature(Double value){ temperature = value; return this; }
+        public Builder thinkingEnabled(boolean value){ thinkingEnabled = value; return this; }
+        public Builder reasoningEffort(String value){ reasoningEffort = value == null || value.length() == 0 ? "auto" : value; return this; }
+        public Builder limits(AgentLimits value){ limits = value; return this; }
+        public Builder tools(GameToolRegistry value){ tools = value; return this; }
+        public AgentRequest build(){ return new AgentRequest(this); }
+    }
+}

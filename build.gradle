@@ -1,0 +1,173 @@
+plugins{
+    id "java"
+}
+
+group = "mlogcopilot"
+version = "0.0.0"
+
+sourceSets.main.java.srcDirs = ["src/main/java"]
+sourceSets.test.java.srcDirs = ["src/test/java"]
+
+def mindustryVersion = "v159.7"
+def workspaceRoot = rootProject.projectDir.parentFile
+def localCoreJar = new File(workspaceRoot, "Mindustry-master/core/build/libs/core-release.jar")
+def localArcJar = new File(workspaceRoot, "Arc/arc-core/build/libs/arc-core-1.0.jar")
+if(!localArcJar.exists()){
+    localArcJar = new File(System.getProperty("user.home"), ".gradle/caches/modules-2/files-2.1/com.github.Anuken.Arc/arc-core/v159/fc81a4106a7ff6d7f6f9d50435bc2bb45c0b5819/arc-core-v159.jar")
+}
+
+repositories{
+    mavenCentral()
+    ivy{
+        url = "https://github.com/"
+        patternLayout{ artifact "/[organisation]/[module]/releases/download/[revision]/dependencies.jar" }
+        metadataSources{ artifact() }
+    }
+    ivy{
+        url = "https://github.com/"
+        patternLayout{ artifact "/[organisation]/[module]/releases/[revision]/download/dependencies.jar" }
+        metadataSources{ artifact() }
+    }
+}
+
+java{
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies{
+    if(localCoreJar.exists() && localArcJar.exists()){
+        compileOnly files(localCoreJar, localArcJar)
+        testImplementation files(localCoreJar, localArcJar)
+    }else{
+        compileOnly "Anuken:Mindustry:${mindustryVersion}"
+        testImplementation "Anuken:Mindustry:${mindustryVersion}"
+    }
+
+    testImplementation platform("org.junit:junit-bom:5.10.2")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+}
+
+tasks.withType(JavaCompile).configureEach{
+    options.encoding = "UTF-8"
+    options.release = 17
+}
+
+tasks.withType(Test).configureEach{
+    useJUnitPlatform()
+    testLogging{ events "passed", "skipped", "failed" }
+}
+
+def artifactBase = "MlogCopilot"
+def localOutput = new File(workspaceRoot, "构建/MlogCopilot")
+
+def androidDexDir = layout.buildDirectory.dir("tmp/android-dex")
+
+tasks.register("androidDex"){
+    group = "build"
+    description = "Converts the desktop classes to classes.dex using D8."
+    dependsOn tasks.named("jarDesktop")
+    outputs.file(androidDexDir.map{ it.file("classes.dex") })
+
+    doLast{
+        def sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+        if(!sdkRoot){
+            def candidate = new File(workspaceRoot, ".tmp-ovulam-android-sdk")
+            if(candidate.exists()) sdkRoot = candidate.absolutePath
+        }
+        if(!sdkRoot || !new File(sdkRoot).exists()){
+            throw new GradleException("No Android SDK found. Set ANDROID_SDK_ROOT/ANDROID_HOME or provide .tmp-ovulam-android-sdk.")
+        }
+
+        def buildTools = new File(sdkRoot, "build-tools")
+        def roots = (buildTools.listFiles() ?: []).findAll{ it.isDirectory() }.sort{ a, b -> b.name <=> a.name }
+        def d8 = roots.collect{ new File(it, "d8.bat") }.find{ it.exists() }
+        if(!d8) d8 = roots.collect{ new File(it, "d8") }.find{ it.exists() }
+        if(!d8){
+            def workspaceD8 = new File(workspaceRoot, "commandlinetools-win-14742923_latest/cmdline-tools/bin/d8.bat")
+            if(workspaceD8.exists()) d8 = workspaceD8
+        }
+        if(!d8) throw new GradleException("D8 was not found in the Android SDK.")
+
+        def androidJar = (new File(sdkRoot, "platforms").listFiles() ?: [])
+            .findAll{ it.isDirectory() && new File(it, "android.jar").exists() }
+            .sort{ a, b -> b.name <=> a.name }
+            .find{ true }
+        if(!androidJar) throw new GradleException("android.jar was not found in the Android SDK.")
+
+        def dexDir = androidDexDir.get().asFile
+        delete dexDir
+        dexDir.mkdirs()
+        def input = tasks.named("jarDesktop").get().archiveFile.get().asFile
+        def command = [d8.absolutePath, "--min-api", "14", "--release", "--lib", androidJar.absolutePath, "--output", dexDir.absolutePath, input.absolutePath]
+        def process = new ProcessBuilder(command).redirectErrorStream(true).start()
+        def output = process.inputStream.getText("UTF-8")
+        if(process.waitFor() != 0) throw new GradleException("D8 failed: ${output}")
+        if(!new File(dexDir, "classes.dex").exists()) throw new GradleException("D8 did not produce classes.dex: ${output}")
+    }
+}
+
+tasks.register("jarAndroid", Jar){
+    group = "build"
+    description = "Builds an Android-compatible classes.dex jar using D8."
+    dependsOn tasks.named("androidDex")
+    archiveFileName = "${artifactBase}Android.jar"
+
+    from({
+        def desktop = tasks.named("jarDesktop").get().archiveFile.get().asFile
+        zipTree(desktop)
+    })
+    from({ androidDexDir.get().file("classes.dex") })
+
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.register("jarDesktop", Jar){
+    group = "build"
+    description = "Builds the desktop development jar."
+    dependsOn tasks.named("classes")
+    archiveFileName = "${artifactBase}Desktop.jar"
+    from(sourceSets.main.output)
+    from(projectDir){ include "mod.json" }
+    from("assets/"){ include "**" }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.register("deploy", Jar){
+    group = "build"
+    description = "Builds one desktop/Android jar for Mindustry."
+    dependsOn tasks.named("jarDesktop")
+    dependsOn tasks.named("jarAndroid")
+    archiveFileName = "${artifactBase}.jar"
+    destinationDirectory = layout.buildDirectory.dir("libs")
+    from({
+        def desktop = tasks.named("jarDesktop").get().archiveFile.get().asFile
+        def android = tasks.named("jarAndroid").get().archiveFile.get().asFile
+        [zipTree(desktop), zipTree(android)]
+    })
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    doLast{
+        copy{
+            from archiveFile
+            into localOutput
+            rename{ "${artifactBase}-dev.jar" }
+        }
+    }
+}
+
+tasks.register("jarLocalDev", Jar){
+    group = "build"
+    description = "Writes the local development artifact required by the workspace policy."
+    dependsOn tasks.named("classes")
+    archiveFileName = "${artifactBase}-dev.jar"
+    destinationDirectory = localOutput
+    from(sourceSets.main.output)
+    from(projectDir){ include "mod.json" }
+    from("assets/"){ include "**" }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named("build").configure{
+    dependsOn tasks.named("jarLocalDev")
+}
