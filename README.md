@@ -1,6 +1,7 @@
 # MlogCopilot
 
-> [NOTE] 若有反馈，请发送反馈到bugsoc@qq.com / If you have any feedback, please send it to bugsoc@qq.com
+> [!NOTE]
+> 若有反馈，请发送反馈到bugsoc@qq.com / If you have any feedback, please send it to bugsoc@qq.com
 
 MlogCopilot is an independent Java mod for vanilla Mindustry v159.7. It keeps model providers behind a small HTTP/SSE adapter and routes generated Mlog through deterministic validation and a user-confirmed preview before calling the original processor configuration path.
 
