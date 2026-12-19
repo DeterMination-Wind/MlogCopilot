@@ -10,8 +10,12 @@ public final class ProviderFactory{
     }
 
     public static LlmProvider create(){
-        if("responses".equalsIgnoreCase(CopilotSettings.provider())) return new OpenAIResponsesProvider();
-        if("deepseek".equalsIgnoreCase(CopilotSettings.platform())) return new OpenAICompatibleProvider(ProviderCapabilities.deepseek());
+        return create(CopilotSettings.platform(), CopilotSettings.provider());
+    }
+
+    static LlmProvider create(String platform, String protocol){
+        if("responses".equalsIgnoreCase(protocol)) return new OpenAIResponsesProvider();
+        if("deepseek".equalsIgnoreCase(platform)) return new OpenAICompatibleProvider(ProviderCapabilities.deepseek());
         return new OpenAICompatibleProvider();
     }
 }

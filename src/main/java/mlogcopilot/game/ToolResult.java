@@ -20,7 +20,13 @@ public final class ToolResult{
     public static ToolResult ok(JsonValue value){
         String json = JsonSupport.json(value);
         boolean truncated = json.length() > 12000;
-        return new ToolResult(true, value, TextUtil.limit(json, 12000), truncated);
+        if(!truncated) return new ToolResult(true, value, json, false);
+        // Do not cut JSON strings in half. Keep the structured result available locally.
+        JsonValue compact = JsonSupport.object();
+        JsonSupport.put(compact, "truncated", true);
+        JsonSupport.put(compact, "fullLength", json.length());
+        JsonSupport.put(compact, "preview", TextUtil.limit(json, 5000));
+        return new ToolResult(true, value, JsonSupport.json(compact), true);
     }
 
     public static ToolResult error(String message){

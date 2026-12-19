@@ -1,6 +1,6 @@
 package mlogcopilot.game;
 
-import mindustry.logic.LExecutor;
+import mindustry.Vars;
 import mindustry.world.blocks.logic.LogicBlock;
 import mindustry.world.blocks.logic.LogicBlock.LogicLink;
 
@@ -37,6 +37,7 @@ public final class ProcessorSnapshot{
 
     public static ProcessorSnapshot from(LogicBlock.LogicBuild build){
         List<LogicLinkSnapshot> links = new ArrayList<LogicLinkSnapshot>();
+        int validCount = 0;
         for(int i = 0; i < build.links.size; i++){
             LogicLink link = build.links.get(i);
             String targetBlock = "";
@@ -51,21 +52,21 @@ public final class ProcessorSnapshot{
                     targetTeam = target.team == null ? "" : target.team.name;
                 }
             }
-            links.add(new LogicLinkSnapshot(i, link.x, link.y, link.name, targetBlock, targetTeam, link.valid));
+            links.add(new LogicLinkSnapshot(link.valid ? validCount++ : -1, link.x, link.y, link.name, targetBlock, targetTeam, link.valid));
         }
         int instructions = 0;
         try{
             instructions = build.executor == null || build.executor.instructions == null ? 0 : build.executor.instructions.length;
         }catch(Throwable ignored){
         }
-        boolean running = build.executor != null && build.executor.instructions != null && build.executor.instructions.length > 0;
+        boolean running = build.enabled && instructions > 0 && (Vars.state == null || !Vars.state.isPaused());
         String code = build.code == null ? "" : build.code;
-        return new ProcessorSnapshot(build.id, build.tileX(), build.tileY(), build.block == null ? "" : build.block.name, build.block instanceof LogicBlock && ((LogicBlock)build.block).privileged, code, mlogcopilot.util.Hashing.sha256(code), links, build.links.size, instructions, running);
+        return new ProcessorSnapshot(build.id, build.tileX(), build.tileY(), build.block == null ? "" : build.block.name, build.block instanceof LogicBlock && ((LogicBlock)build.block).privileged, code, mlogcopilot.util.Hashing.sha256(code), links, validCount, instructions, running);
     }
 
     public List<String> linkNames(){
         List<String> result = new ArrayList<String>();
-        for(LogicLinkSnapshot link : links) result.add(link.name);
+        for(LogicLinkSnapshot link : links) if(link.valid) result.add(link.name);
         return result;
     }
 }

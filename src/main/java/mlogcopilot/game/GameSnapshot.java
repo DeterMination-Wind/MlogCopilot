@@ -6,8 +6,8 @@ import mindustry.game.Rules;
 import mindustry.ctype.MappableContent;
 import mindustry.gen.Building;
 import mindustry.gen.Groups;
-import mindustry.gen.Unit;
-import mindustry.logic.LAccess;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import mindustry.world.Tile;
 import mindustry.world.blocks.logic.LogicBlock;
 
@@ -60,6 +60,7 @@ public final class GameSnapshot{
         int width = Vars.world.width();
         int height = Vars.world.height();
         Map<String, TileSnapshot> tiles = new LinkedHashMap<String, TileSnapshot>();
+        Map<Building, BuildingSnapshot> cache = new IdentityHashMap<>();
         int minX = 0, minY = 0, maxX = width - 1, maxY = height - 1;
         if(width > 0 && height > 0 && ((long)width * (long)height) > MAX_TILES){
             int centerX = focus == null ? width / 2 : focus.tileX();
@@ -73,7 +74,7 @@ public final class GameSnapshot{
             for(int y = minY; y <= maxY; y++){
                 Tile tile = Vars.world.tile(x, y);
                 if(tile == null) continue;
-                BuildingSnapshot building = tile.build == null ? null : building(tile.build);
+                BuildingSnapshot building = tile.build == null ? null : building(tile.build, cache);
                 String block = tile.block() == null ? "" : tile.block().name;
                 String team = tile.team() == null ? "" : tile.team().name;
                 tiles.put(key(x, y), new TileSnapshot(x, y, tile.floor() == null ? "" : tile.floor().name, tile.overlay() == null ? "" : tile.overlay().name, block, team, building));
@@ -82,9 +83,15 @@ public final class GameSnapshot{
 
         List<BuildingSnapshot> buildings = new ArrayList<BuildingSnapshot>();
         List<ProcessorSnapshot> processors = new ArrayList<ProcessorSnapshot>();
+        ProcessorSnapshot focused = focus == null ? null : ProcessorSnapshot.from(focus);
+        if(focused != null){
+            processors.add(focused);
+            buildings.add(building(focus, cache));
+        }
         Groups.build.each(build -> {
+            if(build == focus) return;
             if(buildings.size() >= MAX_BUILDINGS) return;
-            BuildingSnapshot snapshot = building(build);
+            BuildingSnapshot snapshot = building(build, cache);
             buildings.add(snapshot);
             if(build instanceof LogicBlock.LogicBuild) processors.add(ProcessorSnapshot.from((LogicBlock.LogicBuild)build));
         });
@@ -100,7 +107,7 @@ public final class GameSnapshot{
             content.addAll(names(Vars.content.items()));
             content.addAll(names(Vars.content.liquids()));
         }
-        ProcessorSnapshot focused = focus == null ? null : ProcessorSnapshot.from(focus);
+        Collections.sort(processors, Comparator.comparingInt((ProcessorSnapshot p) -> p.y).thenComparingInt(p -> p.x));
         return new GameSnapshot(width, height, rules != null && rules.editor, Vars.net != null && Vars.net.active(), rules != null && rules.allowEditWorldProcessors, rules != null && rules.allowLogicData, tiles, buildings, processors, units, focused, content);
     }
 
@@ -112,8 +119,16 @@ public final class GameSnapshot{
         return x + "," + y;
     }
 
-    private static BuildingSnapshot building(Building build){
-        return new BuildingSnapshot(build.id, build.tileX(), build.tileY(), build.block == null ? "" : build.block.name, build.team == null ? "" : build.team.name, build.health, build.maxHealth, build.enabled, String.valueOf(build.config()));
+    private static BuildingSnapshot building(Building build, Map<Building, BuildingSnapshot> cache){
+        BuildingSnapshot existing = cache.get(build);
+        if(existing != null) return existing;
+        // Never compress or transmit unrelated processor code, message text or custom byte arrays.
+        Object config = build instanceof LogicBlock.LogicBuild ? null : build.config();
+        String summary = config instanceof MappableContent content ? content.name :
+            config instanceof Number || config instanceof Boolean ? config.toString() : "";
+        BuildingSnapshot snapshot = new BuildingSnapshot(build.id, build.tileX(), build.tileY(), build.block == null ? "" : build.block.name, build.team == null ? "" : build.team.name, build.health, build.maxHealth, build.enabled, summary);
+        cache.put(build, snapshot);
+        return snapshot;
     }
 
     private static <T extends MappableContent> List<String> names(Seq<T> values){

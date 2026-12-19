@@ -6,10 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class AgentLimitsTest{
     @Test
-    void defaultsUseTheConfiguredHighSafetyCeilings(){
+    void defaultsLimitToolAndRepairCost(){
         AgentLimits limits = AgentLimits.defaults();
-        assertEquals(100, limits.maxToolRounds);
-        assertEquals(50, limits.maxRepairAttempts);
+        assertEquals(8, limits.maxToolRounds);
+        assertEquals(2, limits.maxRepairAttempts);
     }
 
     @Test

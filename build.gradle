@@ -10,6 +10,7 @@ sourceSets.test.java.srcDirs = ["src/test/java"]
 
 def mindustryVersion = "v159.7"
 def workspaceRoot = rootProject.projectDir.parentFile
+def gameJar = file(findProperty("mindustryJar") ?: System.getenv("MINDUSTRY_JAR") ?: "../构建/Mindustry-v160.1/Mindustry.jar")
 def localCoreJar = new File(workspaceRoot, "Mindustry-master/core/build/libs/core-release.jar")
 def localArcJar = new File(workspaceRoot, "Arc/arc-core/build/libs/arc-core-1.0.jar")
 if(!localArcJar.exists()){
@@ -36,7 +37,10 @@ java{
 }
 
 dependencies{
-    if(localCoreJar.exists() && localArcJar.exists()){
+    if(gameJar.isFile()){
+        compileOnly files(gameJar)
+        testImplementation files(gameJar)
+    }else if(localCoreJar.exists() && localArcJar.exists()){
         compileOnly files(localCoreJar, localArcJar)
         testImplementation files(localCoreJar, localArcJar)
     }else{
@@ -44,14 +48,16 @@ dependencies{
         testImplementation "Anuken:Mindustry:${mindustryVersion}"
     }
 
-    testImplementation platform("org.junit:junit-bom:5.10.2")
+    testImplementation platform("org.junit:junit-bom:5.12.2")
     testImplementation "org.junit.jupiter:junit-jupiter"
-    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.12.2"
 }
 
 tasks.withType(JavaCompile).configureEach{
     options.encoding = "UTF-8"
     options.release = 17
+    // D8 8.2 fails on unnamed synthetic enum/inner class parameters emitted by newer javac.
+    options.compilerArgs.add("-parameters")
 }
 
 tasks.withType(Test).configureEach{
@@ -68,6 +74,7 @@ tasks.register("androidDex"){
     group = "build"
     description = "Converts the desktop classes to classes.dex using D8."
     dependsOn tasks.named("jarDesktop")
+    inputs.file(tasks.named('jarDesktop').flatMap{ it.archiveFile })
     outputs.file(androidDexDir.map{ it.file("classes.dex") })
 
     doLast{
@@ -131,6 +138,11 @@ tasks.register("jarDesktop", Jar){
     from(sourceSets.main.output)
     from(projectDir){ include "mod.json" }
     from("assets/"){ include "**" }
+    // The desktop game ships zh_CN without an intermediate zh resource bundle.
+    from("assets/bundles/bundle_zh.properties"){
+        into "bundles"
+        rename{ "bundle_zh_CN.properties" }
+    }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -165,6 +177,11 @@ tasks.register("jarLocalDev", Jar){
     from(sourceSets.main.output)
     from(projectDir){ include "mod.json" }
     from("assets/"){ include "**" }
+    // The desktop game ships zh_CN without an intermediate zh resource bundle.
+    from("assets/bundles/bundle_zh.properties"){
+        into "bundles"
+        rename{ "bundle_zh_CN.properties" }
+    }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 

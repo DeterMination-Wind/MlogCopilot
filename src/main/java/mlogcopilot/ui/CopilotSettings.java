@@ -1,6 +1,9 @@
 package mlogcopilot.ui;
 
 import arc.Core;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.Locale;
 import mlogcopilot.agent.AgentLimits;
 
 public final class CopilotSettings{
@@ -16,6 +19,10 @@ public final class CopilotSettings{
     public static final String KEY_TEMPERATURE = "mlogcopilot.temperature-tenths";
     public static final String KEY_THINKING_ENABLED = "mlogcopilot.thinking-enabled";
     public static final String KEY_REASONING_EFFORT = "mlogcopilot.reasoning-effort";
+
+    public static final String KEY_HUD = "mlogcopilot.show-hud";
+    public static final String KEY_STREAMING = "mlogcopilot.streaming";
+    public static final String KEY_TIMEOUT = "mlogcopilot.timeout-seconds";
 
     private static String sessionApiKey = "";
 
@@ -33,7 +40,9 @@ public final class CopilotSettings{
 
     public static String provider(){
         ProviderProfiles.Profile profile = ProviderProfiles.find(platform());
-        if(profile != null && (Core.settings == null || !Core.settings.has(KEY_PLATFORM))) return profile.provider;
+        if("custom".equals(platform()) && (Core.settings == null || !Core.settings.has(KEY_PROVIDER))){
+            return inferProtocol(endpoint(), "compatible");
+        }
         return getString(KEY_PROVIDER, profile == null ? "compatible" : profile.provider);
     }
 
@@ -64,7 +73,7 @@ public final class CopilotSettings{
     }
 
     public static void save(String platform, String endpoint, String model, String apiKey, boolean remember, int maxTools, int maxRepairs){
-        sessionApiKey = apiKey == null ? "" : apiKey;
+        sessionApiKey = apiKey == null ? "" : apiKey.trim();
         if(Core.settings == null) return;
         ProviderProfiles.Profile profile = ProviderProfiles.find(platform);
         if(profile == null) profile = ProviderProfiles.find("custom");
@@ -73,14 +82,16 @@ public final class CopilotSettings{
         Core.settings.put(KEY_ENDPOINT, endpoint == null ? "" : endpoint);
         Core.settings.put(KEY_MODEL, model == null ? "" : model);
         setRememberKey(remember, sessionApiKey);
-        Core.settings.put(KEY_MAX_TOOLS, clamp(maxTools, 1, 100));
-        Core.settings.put(KEY_MAX_REPAIRS, clamp(maxRepairs, 0, 50));
+        saveLimits(maxTools, maxRepairs);
     }
 
     public static void selectPlatform(String id){
         ProviderProfiles.Profile profile = ProviderProfiles.find(id);
         if(profile == null || Core.settings == null) return;
 
+        if(profile.hasDefaults() && !sameOrigin(endpoint(), profile.endpoint)){
+            setRememberKey(false, "");
+        }
         Core.settings.put(KEY_PLATFORM, profile.id);
         Core.settings.put(KEY_PROVIDER, profile.provider);
         if(profile.hasDefaults()){
@@ -94,7 +105,9 @@ public final class CopilotSettings{
     }
 
     public static void setEndpoint(String endpoint){
-        if(Core.settings != null) Core.settings.put(KEY_ENDPOINT, endpoint == null ? "" : endpoint.trim());
+        if(Core.settings == null) return;
+        if(!sameOrigin(endpoint(), endpoint)) setRememberKey(false, "");
+        Core.settings.put(KEY_ENDPOINT, endpoint == null ? "" : endpoint.trim());
     }
 
     public static void setModel(String model){
@@ -102,7 +115,7 @@ public final class CopilotSettings{
     }
 
     public static void setApiKey(String apiKey){
-        sessionApiKey = apiKey == null ? "" : apiKey;
+        sessionApiKey = apiKey == null ? "" : apiKey.trim();
         if(Core.settings != null){
             Core.settings.put(KEY_API_KEY, rememberKey() ? sessionApiKey : "");
         }
@@ -151,21 +164,113 @@ public final class CopilotSettings{
     }
 
     public static String reasoningEffort(){
-        String value = getString(KEY_REASONING_EFFORT, "auto").trim().toLowerCase();
+        String value = getString(KEY_REASONING_EFFORT, "auto").trim().toLowerCase(Locale.ROOT);
         return "low".equals(value) || "medium".equals(value) || "high".equals(value) ? value : "auto";
     }
 
     public static void setReasoningEffort(String value){
         if(Core.settings != null){
-            String normalized = value == null ? "auto" : value.trim().toLowerCase();
+            String normalized = value == null ? "auto" : value.trim().toLowerCase(Locale.ROOT);
             if(!"low".equals(normalized) && !"medium".equals(normalized) && !"high".equals(normalized)) normalized = "auto";
             Core.settings.put(KEY_REASONING_EFFORT, normalized);
         }
     }
 
     public static AgentLimits limits(){
-        if(Core.settings == null) return AgentLimits.defaults();
-        return new AgentLimits(Core.settings.getInt(KEY_MAX_TOOLS, AgentLimits.DEFAULT_TOOL_ROUNDS), Core.settings.getInt(KEY_MAX_REPAIRS, AgentLimits.DEFAULT_REPAIR_ATTEMPTS), 60000L);
+        return new AgentLimits(
+            getInt(KEY_MAX_TOOLS, AgentLimits.DEFAULT_TOOL_ROUNDS),
+            getInt(KEY_MAX_REPAIRS, AgentLimits.DEFAULT_REPAIR_ATTEMPTS),
+            timeoutSeconds() * 1000L
+        );
+    }
+
+    public static boolean showHud(){
+        return Core.settings == null || Core.settings.getBool(KEY_HUD, true);
+    }
+
+    public static boolean streaming(){
+        return Core.settings == null || Core.settings.getBool(KEY_STREAMING, true);
+    }
+
+    public static int timeoutSeconds(){
+        return clamp(getInt(KEY_TIMEOUT, 120), 10, 600);
+    }
+
+    static void saveOptions(boolean hud, boolean streaming, int timeout, String protocol){
+        if(Core.settings == null) return;
+        Core.settings.put(KEY_HUD, hud);
+        Core.settings.put(KEY_STREAMING, streaming);
+        Core.settings.put(KEY_TIMEOUT, clamp(timeout, 10, 600));
+        Core.settings.put(KEY_PROVIDER, "responses".equals(protocol) ? "responses" : "compatible");
+    }
+
+    public static String configurationError(){
+        return configurationError(endpoint(), model(), provider(), apiKey());
+    }
+
+    static String configurationError(String endpoint, String model, String protocol, String key){
+        URI uri = parseEndpoint(endpoint);
+        if(uri == null) return message("invalid-url", "Enter an HTTP or HTTPS endpoint without user info or fragments.");
+        if(model == null || model.trim().isEmpty()) return message("invalid-model", "Enter a model ID.");
+        if(key != null && (key.contains("\n") || key.contains("\r"))) return message("invalid-key", "Remove line breaks from the API key.");
+        boolean responses = "responses".equals(protocol);
+        if((responses && pathEndsWith(uri, "/chat/completions")) || (!responses && pathEndsWith(uri, "/responses"))){
+            return message("invalid-protocol", "The protocol and endpoint do not match.");
+        }
+        return "";
+    }
+
+    static String inferProtocol(String endpoint, String fallback){
+        URI uri = parseEndpoint(endpoint);
+        if(uri == null) return fallback;
+        if(pathEndsWith(uri, "/responses")) return "responses";
+        if(pathEndsWith(uri, "/chat/completions")) return "compatible";
+        return fallback;
+    }
+
+    static String switchProtocol(String endpoint, String protocol){
+        if(inferProtocol(endpoint, protocol).equals(protocol)) return endpoint;
+        String suffix = "responses".equals(protocol) ? "/responses" : "/chat/completions";
+        int query = endpoint.indexOf('?');
+        int end = query < 0 ? endpoint.length() : query;
+        return endpoint.substring(0, end).replaceFirst("(?i)/(responses|chat/completions)/?$", suffix)
+            + endpoint.substring(end);
+    }
+
+    private static boolean pathEndsWith(URI uri, String suffix){
+        String path = uri.getPath().toLowerCase(Locale.ROOT);
+        return path.endsWith(suffix) || path.endsWith(suffix + "/");
+    }
+
+    // A stored bearer token must not silently follow a profile change to another server.
+    static boolean sameOrigin(String before, String after){
+        URI a = parseEndpoint(before), b = parseEndpoint(after);
+        return a != null && b != null && a.getScheme().equalsIgnoreCase(b.getScheme()) &&
+            a.getHost().equalsIgnoreCase(b.getHost()) && port(a) == port(b);
+    }
+
+    private static URI parseEndpoint(String value){
+        if(value == null) return null;
+        try{
+            URI uri = new URI(value.trim());
+            boolean web = "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+            return web && uri.getHost() != null && uri.getUserInfo() == null && uri.getFragment() == null &&
+                uri.getPort() != 0 && uri.getPort() <= 65535 ? uri : null;
+        }catch(URISyntaxException badUrl){
+            return null;
+        }
+    }
+
+    private static int port(URI uri){
+        return uri.getPort() >= 0 ? uri.getPort() : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
+    }
+
+    private static String message(String key, String fallback){
+        return Core.bundle == null ? fallback : Core.bundle.get("mlogcopilot.setup." + key, fallback);
+    }
+
+    private static int getInt(String key, int fallback){
+        return Core.settings == null ? fallback : Core.settings.getInt(key, fallback);
     }
 
     private static String getString(String key, String fallback){

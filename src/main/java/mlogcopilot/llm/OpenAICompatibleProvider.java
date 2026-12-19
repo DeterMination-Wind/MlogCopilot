@@ -1,6 +1,11 @@
 package mlogcopilot.llm;
 
 import arc.util.serialization.JsonValue;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+import static mlogcopilot.llm.JsonSupport.*;
 
 public final class OpenAICompatibleProvider implements LlmProvider{
     private final ProviderCapabilities capabilities;
@@ -20,47 +25,66 @@ public final class OpenAICompatibleProvider implements LlmProvider{
 
     @Override
     public void stream(LlmRequest request, LlmEventListener listener) throws Exception{
-        final StringBuilder arguments = new StringBuilder();
-        final String[] id = {""};
-        final String[] name = {""};
-        String body = OpenAIJson.chatRequest(request, capabilities);
-        SseHttpClient.post(request, body, (event, data) -> {
-            if(data == null || data.length() == 0 || "[DONE]".equals(data)){
-                listener.onEvent(LlmEvent.done());
-                return;
-            }
-            try{
-                JsonValue root = JsonSupport.parse(data);
-                JsonValue choices = JsonSupport.child(root, "choices");
-                JsonValue choice = choices == null || choices.size == 0 ? null : choices.get(0);
-                JsonValue delta = choice == null ? null : JsonSupport.child(choice, "delta");
-                if(delta != null){
-                    String text = JsonSupport.string(delta, "content");
-                    if(text.length() > 0) listener.onEvent(LlmEvent.text(text));
-                    String reasoning = JsonSupport.string(delta, "reasoning_content");
-                    if(reasoning.length() == 0) reasoning = JsonSupport.string(delta, "reasoning");
-                    if(reasoning.length() > 0) listener.onEvent(LlmEvent.reasoning(reasoning));
+        ChatStream stream = new ChatStream(listener);
+        SseHttpClient.post(request, OpenAIJson.chatRequest(request, capabilities), stream);
+        stream.finish();
+    }
 
-                    JsonValue calls = JsonSupport.child(delta, "tool_calls");
-                    if(calls != null){
-                        for(JsonValue call : calls){
-                            id[0] = JsonSupport.string(call, "id", id[0]);
-                            JsonValue function = JsonSupport.child(call, "function");
-                            if(function != null){
-                                name[0] = JsonSupport.string(function, "name", name[0]);
-                                arguments.append(JsonSupport.string(function, "arguments"));
-                            }
-                        }
-                    }
-                }
-                String finish = JsonSupport.string(choice, "finish_reason");
-                if(finish.length() > 0 && arguments.length() > 0){
-                    listener.onEvent(LlmEvent.toolCall(id[0], name[0], arguments.toString()));
-                    arguments.setLength(0);
-                }
-            }catch(Throwable error){
-                listener.onEvent(LlmEvent.error("Invalid provider event: " + error.getMessage()));
+    static final class ChatStream extends ProviderStream{
+        private final Map<String, Integer> indexes = new HashMap<>();
+
+        ChatStream(LlmEventListener listener){
+            super(listener);
+        }
+
+        @Override
+        void receive(String type, JsonValue root){
+            JsonValue choices = child(root, "choices");
+            if(choices == null || choices.size == 0) return;
+            JsonValue choice = choices.get(0);
+            String finish = string(choice, "finish_reason");
+            if(!finish.isEmpty() && !"stop".equals(finish) && !"tool_calls".equals(finish)){
+                throw new IllegalStateException("Incomplete chat response · " + finish);
             }
-        });
+
+            JsonValue message = child(choice, "message");
+            JsonValue delta = message == null ? child(choice, "delta") : message;
+            if(!string(delta, "refusal").isEmpty()) throw new IllegalStateException("Provider declined the request");
+            text(string(delta, "content"));
+            // Some reasoning models require this opaque field verbatim on tool continuations.
+            chatContext.append(string(delta, "reasoning_content"));
+
+            JsonValue toolCalls = child(delta, "tool_calls");
+            if(toolCalls != null){
+                int position = 0;
+                for(JsonValue item : toolCalls){
+                    String id = string(item, "id");
+                    Integer known = indexes.get(id);
+                    int index = item.getInt("index", known == null ? position : known);
+                    position++;
+                    PartialCall call = call(index);
+                    if(!id.isEmpty()){
+                        indexes.put(id, index);
+                        if(!call.id.isEmpty() && !call.id.equals(id)) throw new IllegalStateException("Conflicting tool call IDs");
+                        call.id = id;
+                    }
+                    JsonValue function = child(item, "function");
+                    String name = string(function, "name");
+                    if(!name.equals(call.name)) call.name += name;
+                    call.arguments(function, message != null);
+                }
+            }
+            if("tool_calls".equals(finish) && calls.isEmpty()) throw new IllegalStateException("Provider omitted tool calls");
+            complete = message != null || !finish.isEmpty();
+        }
+
+        @Override
+        void finish(){
+            // A few local Chat Completion servers omit IDs. Both replay sides share this ID.
+            for(PartialCall call : calls.values()){
+                if(call.id.isEmpty()) call.id = "call_" + UUID.randomUUID().toString().replace("-", "");
+            }
+            super.finish();
+        }
     }
 }

@@ -1,26 +1,49 @@
 package mlogcopilot.ui;
 
+/** Line-aligned diff. Bound the matrix even for pathological pasted input. */
 public final class DiffUtil{
-    private DiffUtil(){
-    }
+    private DiffUtil(){}
 
     public static String unified(String before, String after){
-        String[] oldLines = lines(before);
-        String[] newLines = lines(after);
-        StringBuilder result = new StringBuilder();
-        result.append("--- current\n+++ proposed\n");
-        int count = Math.max(oldLines.length, newLines.length);
-        for(int i = 0; i < count; i++){
-            if(i < oldLines.length && i < newLines.length && oldLines[i].equals(newLines[i])) result.append(' ').append(oldLines[i]).append('\n');
-            else{
-                if(i < oldLines.length) result.append('-').append(oldLines[i]).append('\n');
-                if(i < newLines.length) result.append('+').append(newLines[i]).append('\n');
+        String[] a = lines(before), b = lines(after);
+        StringBuilder out = new StringBuilder("--- current\n+++ proposed\n");
+        int start = 0, n = a.length, m = b.length;
+        while(start < n && start < m && a[start].equals(b[start])){
+            out.append(' ').append(a[start++]).append('\n');
+        }
+        while(n > start && m > start && a[n-1].equals(b[m-1])){ n--; m--; }
+        int count = n - start, width = m - start + 1;
+        int[] match = count > 0 && width > 1 && (count + 1L) * width <= 1_500_000 ? new int[(count + 1) * width] : null;
+        if(match != null){
+            for(int i = n - 1; i >= start; i--){
+                for(int j = m - 1; j >= start; j--){
+                    int k = (i - start) * width + j - start;
+                    match[k] = a[i].equals(b[j]) ? 1 + match[k + width + 1] : Math.max(match[k + 1], match[k + width]);
+                }
             }
         }
-        return result.toString();
+        int i = start, j = start;
+        while(i < n || j < m){
+            int k = (i - start) * width + j - start;
+            if(i < n && j < m && a[i].equals(b[j])){
+                out.append(' ').append(a[i++]);
+                j++;
+            }else if(i < n && (j == m || match == null || match[k + width] >= match[k + 1])){
+                out.append('-').append(a[i++]);
+            }else{
+                out.append('+').append(b[j++]);
+            }
+            out.append('\n');
+        }
+        while(n < a.length) out.append(' ').append(a[n++]).append('\n');
+        return out.toString();
     }
 
     private static String[] lines(String value){
-        return (value == null ? "" : value.replace("\r\n", "\n").replace('\r', '\n')).split("\n", -1);
+        if(value == null || value.isEmpty()) return new String[0];
+        String normalized = value.replace("\r\n", "\n").replace('\r', '\n');
+        // The vanilla canvas appends one trailing newline to its saved program.
+        if(normalized.endsWith("\n")) normalized = normalized.substring(0, normalized.length() - 1);
+        return normalized.split("\n", -1);
     }
 }

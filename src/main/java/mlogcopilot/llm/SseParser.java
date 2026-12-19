@@ -1,8 +1,5 @@
 package mlogcopilot.llm;
 
-import java.util.ArrayList;
-import java.util.List;
-
 public final class SseParser{
     public interface Listener{
         void onEvent(String eventName, String data);
@@ -12,6 +9,7 @@ public final class SseParser{
     private final StringBuilder lineBuffer = new StringBuilder();
     private final StringBuilder dataBuffer = new StringBuilder();
     private String eventName = "";
+    private boolean start = true, carriageReturn, hasData;
 
     public SseParser(Listener listener){
         this.listener = listener;
@@ -21,44 +19,53 @@ public final class SseParser{
         if(chunk == null) return;
         for(int i = 0; i < chunk.length(); i++){
             char c = chunk.charAt(i);
-            if(c == '\n'){
+            if(start){
+                start = false;
+                if(c == '\ufeff') continue;
+            }
+            boolean skipLf = carriageReturn && c == '\n';
+            carriageReturn = c == '\r';
+            if(skipLf) continue;
+            if(c == '\n' || c == '\r'){
                 consumeLine(lineBuffer.toString());
                 lineBuffer.setLength(0);
-            }else if(c != '\r'){
+            }else{
                 lineBuffer.append(c);
             }
         }
     }
 
     public void finish(){
-        if(lineBuffer.length() > 0) consumeLine(lineBuffer.toString());
+        if(lineBuffer.length() > 0){
+            consumeLine(lineBuffer.toString());
+            lineBuffer.setLength(0);
+        }
         dispatch();
     }
 
     private void consumeLine(String line){
-        if(line.length() == 0){
+        if(line.isEmpty()){
             dispatch();
             return;
         }
         if(line.charAt(0) == ':') return;
-
         int separator = line.indexOf(':');
         String field = separator < 0 ? line : line.substring(0, separator);
         String value = separator < 0 ? "" : line.substring(separator + 1);
         if(value.startsWith(" ")) value = value.substring(1);
-
         if("event".equals(field)){
             eventName = value;
         }else if("data".equals(field)){
-            if(dataBuffer.length() > 0) dataBuffer.append('\n');
+            if(hasData) dataBuffer.append('\n');
+            hasData = true;
             dataBuffer.append(value);
         }
     }
 
     private void dispatch(){
-        if(dataBuffer.length() == 0 && eventName.length() == 0) return;
-        if(listener != null) listener.onEvent(eventName, dataBuffer.toString());
+        if(hasData && listener != null) listener.onEvent(eventName, dataBuffer.toString());
         eventName = "";
         dataBuffer.setLength(0);
+        hasData = false;
     }
 }

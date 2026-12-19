@@ -36,14 +36,17 @@ public final class MlogKnowledgeBase{
         List<String> accesses = new ArrayList<String>();
         for(LAccess access : LAccess.all) accesses.add(access.name());
         Set<String> privileged = new LinkedHashSet<String>();
-        Collections.addAll(privileged, "setblock", "spawn", "fetch", "getblock", "setrate", "setrule", "weather", "effect", "explosion", "status", "sync", "drawflush");
-        return new MlogKnowledgeBase("v159.7", LExecutor.maxInstructions, operations, accesses, privileged);
+        Collections.addAll(privileged, "query", "getblock", "setblock", "spawn", "bullet", "status", "weathersense",
+            "weatherset", "spawnwave", "setrule", "message", "cutscene", "effect", "explosion", "fetch", "sync",
+            "clientdata", "getflag", "setflag", "setprop", "playsound", "playmusic", "setmarker", "makemarker", "localeprint");
+        return new MlogKnowledgeBase("v" + mindustry.core.Version.buildString(), LExecutor.maxInstructions, operations, accesses, privileged);
     }
 
     public JsonValue toJson(){
         JsonValue root = object();
         put(root, "mindustryVersion", gameVersion);
-        put(root, "logicVersion", "v7");
+        put(root, "maxLabels", MlogValidator.MAX_LABELS);
+        put(root, "maxSourceBytes", MlogValidator.MAX_SOURCE_BYTES);
         put(root, "maxInstructions", maxInstructions);
         JsonValue ops = array();
         for(String operation : operations) ops.addChild(new JsonValue(operation));

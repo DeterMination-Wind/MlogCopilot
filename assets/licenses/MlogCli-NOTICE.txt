@@ -1,0 +1,8 @@
+MlogCopilot includes code adapted from MlogCli, GNU General Public License version 3.
+See MlogCli-GPL-3.0.txt in this directory.
+
+Modified 2026-12-20 for the Mindustry client:
+- mlog.ProgramText -> mlogcopilot.mlog.MlogLexer (statement and position tracking)
+- mlog.LinkReport -> mlogcopilot.mlog.LinkReport (focused processor and runtime links)
+- mlog.Vanilla -> mlogcopilot.mlog.MlogValidator, mlogcopilot.game.MlogTools
+  (instruction budget, parsed/assembled counts, diagnostics and storage estimation)

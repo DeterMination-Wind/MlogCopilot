@@ -1,8 +1,8 @@
 package mlogcopilot.agent;
 
 public final class AgentLimits{
-    public static final int DEFAULT_TOOL_ROUNDS = 100;
-    public static final int DEFAULT_REPAIR_ATTEMPTS = 50;
+    public static final int DEFAULT_TOOL_ROUNDS = 8;
+    public static final int DEFAULT_REPAIR_ATTEMPTS = 2;
 
     public final int maxToolRounds;
     public final int maxRepairAttempts;
@@ -15,7 +15,7 @@ public final class AgentLimits{
     }
 
     public static AgentLimits defaults(){
-        return new AgentLimits(DEFAULT_TOOL_ROUNDS, DEFAULT_REPAIR_ATTEMPTS, 60000L);
+        return new AgentLimits(DEFAULT_TOOL_ROUNDS, DEFAULT_REPAIR_ATTEMPTS, 120000L);
     }
 
     private static int clamp(int value, int min, int max){

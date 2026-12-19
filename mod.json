@@ -3,7 +3,7 @@
   "name": "MlogCopilot-dev",
   "author": "DeterMination-Wind",
   "main": "mlogcopilot.MlogCopilotMod",
-  "description": "A vanilla Mindustry v159.7 Mlog assistant with provider-neutral AI, validation, preview, and confirmed configuration writes.",
+  "description": "An in-game Mlog workbench with live agent progress, AskUser, MlogCli validation and confirmed edits.",
   "version": "0.0.0",
   "minGameVersion": 159,
   "java": true,

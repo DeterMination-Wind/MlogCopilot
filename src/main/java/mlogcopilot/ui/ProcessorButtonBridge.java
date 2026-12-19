@@ -44,8 +44,10 @@ public final class ProcessorButtonBridge{
             toolbar.button(Icon.terminal, Styles.cleari, () -> dialog.show((LogicBuild)selected))
                 .size(40f).pad(3f).tooltip("@mlogcopilot.open").name("mlogcopilot-config");
             toolbar.invalidateHierarchy();
-        }catch(Throwable ignored){
-            // The HUD fallback remains available when another UI mod changes the fragment.
+            table.pack();
+        }catch(ReflectiveOperationException | RuntimeException ignored){
+            tableField = null;
+            addFallbackButton();
         }
     }
 
@@ -77,9 +79,14 @@ public final class ProcessorButtonBridge{
         Table hud = new Table();
         hud.name = "mlogcopilot-fallback";
         hud.setFillParent(true);
+        hud.touchable = arc.scene.event.Touchable.childrenOnly;
+        hud.visible(() -> Vars.control != null && Vars.control.input != null && Vars.control.input.config != null && Vars.control.input.config.getSelected() instanceof LogicBuild);
         hud.top().right();
-        hud.button(Icon.logic, Styles.logici, () -> dialog.show(null)).size(48f).tooltip("@mlogcopilot.open");
-        hud.button(Icon.settings, Styles.logici, MlogCopilotSettings::open).size(48f).tooltip("@mlogcopilot.settings");
+        hud.button(Icon.logic, Styles.graySquarei, () -> {
+            var selected = Vars.control.input.config.getSelected();
+            if(selected instanceof LogicBuild) dialog.show((LogicBuild)selected);
+        }).size(48f).tooltip("@mlogcopilot.open");
+        hud.button(Icon.settings, Styles.graySquarei, MlogCopilotSettings::open).size(48f).tooltip("@mlogcopilot.settings");
         Vars.ui.hudGroup.addChild(hud);
     }
 }

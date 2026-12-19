@@ -6,19 +6,25 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Source positions and statement counting adapted from MlogCli ProgramText (GPLv3).
+ * A physical line can hold several statements. LParser still decides syntax.
+ */
 public final class MlogLexer{
     private MlogLexer(){
     }
 
     public static final class Line{
         public final int line;
+        public final int column;
         public final String source;
         public final List<String> tokens;
         public final String label;
         public final int instructionIndex;
 
-        private Line(int line, String source, List<String> tokens, String label, int instructionIndex){
+        private Line(int line, int column, String source, List<String> tokens, String label, int instructionIndex){
             this.line = line;
+            this.column = column;
             this.source = source;
             this.tokens = Collections.unmodifiableList(tokens);
             this.label = label;
@@ -38,63 +44,67 @@ public final class MlogLexer{
         public final List<Line> lines;
         public final Map<String, Integer> labels;
         public final int instructionCount;
+        public final int labelCount;
 
         private Source(List<Line> lines, Map<String, Integer> labels, int instructionCount){
             this.lines = Collections.unmodifiableList(lines);
             this.labels = Collections.unmodifiableMap(labels);
             this.instructionCount = instructionCount;
+            this.labelCount = lines.size() - instructionCount;
         }
     }
 
     public static Source scan(String source){
         String normalized = source == null ? "" : source.replace("\r\n", "\n").replace('\r', '\n');
-        String[] rawLines = normalized.split("\n", -1);
-        List<Line> lines = new ArrayList<Line>();
-        Map<String, Integer> labels = new LinkedHashMap<String, Integer>();
-        int instructionIndex = 0;
-        for(int i = 0; i < rawLines.length; i++){
-            List<String> tokens = tokenize(rawLines[i]);
-            String label = "";
-            if(tokens.size() == 1 && tokens.get(0).endsWith(":")){
-                label = tokens.get(0).substring(0, tokens.get(0).length() - 1);
-                if(label.length() > 0 && !labels.containsKey(label)) labels.put(label, instructionIndex);
+        String[] rows = normalized.split("\n", -1);
+        List<Line> lines = new ArrayList<>();
+        Map<String, Integer> labels = new LinkedHashMap<>();
+        int instruction = 0;
+        for(int row = 0; row < rows.length; row++){
+            String text = rows[row];
+            int start = 0;
+            List<String> words = new ArrayList<>();
+            for(int i = 0; i <= text.length();){
+                char ch = i == text.length() ? '#' : text.charAt(i);
+                if(ch == '#' || ch == ';'){
+                    if(!words.isEmpty()){
+                        String first = words.get(0);
+                        String label = words.size() == 1 && first.endsWith(":") ? first.substring(0, first.length() - 1) : "";
+                        Line line = new Line(row + 1, start + 1, text.substring(start, i), words, label, instruction);
+                        lines.add(line);
+                        if(line.isLabel()){
+                            if(!labels.containsKey(label)) labels.put(label, instruction);
+                        }else{
+                            instruction++;
+                        }
+                        words = new ArrayList<>();
+                    }
+                    if(ch == '#') break;
+                    i++;
+                }else if(ch == ' ' || ch == '\t'){
+                    i++;
+                }else{
+                    int token = i++;
+                    if(words.isEmpty()) start = token;
+                    if(ch == '"'){
+                        while(i < text.length()){
+                            char next = text.charAt(i++);
+                            if(next == '"') break;
+                            if(next == '\\' && i < text.length()) i++;
+                        }
+                    }else{
+                        while(i < text.length() && " \t;#\"".indexOf(text.charAt(i)) < 0) i++;
+                    }
+                    words.add(text.substring(token, i));
+                }
             }
-            Line line = new Line(i + 1, rawLines[i], tokens, label, instructionIndex);
-            lines.add(line);
-            if(line.isInstruction()) instructionIndex++;
         }
-        return new Source(lines, labels, instructionIndex);
+        return new Source(lines, labels, instruction);
     }
 
+    /** Tokens of the first statement, preserving the original single-instruction API. */
     public static List<String> tokenize(String source){
-        if(source == null || source.length() == 0) return Collections.emptyList();
-        List<String> tokens = new ArrayList<String>();
-        int index = 0;
-        while(index < source.length()){
-            char c = source.charAt(index);
-            if(c == '#') break;
-            if(c == ';') break;
-            if(c == ' ' || c == '\t'){
-                index++;
-                continue;
-            }
-            if(c == '"'){
-                int start = index++;
-                while(index < source.length()){
-                    char current = source.charAt(index++);
-                    if(current == '"') break;
-                }
-                tokens.add(source.substring(start, index));
-                continue;
-            }
-            int start = index;
-            while(index < source.length()){
-                char current = source.charAt(index);
-                if(current == ' ' || current == '\t' || current == '#' || current == ';') break;
-                index++;
-            }
-            tokens.add(source.substring(start, index));
-        }
-        return tokens;
+        Source parsed = scan(source);
+        return parsed.lines.isEmpty() ? Collections.emptyList() : parsed.lines.get(0).tokens;
     }
 }
