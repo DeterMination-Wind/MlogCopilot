@@ -24,6 +24,7 @@ public final class AgentRequest{
     public final String apiKey;
     public final String model;
     public final int maxOutputTokens;
+    public final int contextWindowTokens;
     public final Double temperature;
     public final boolean thinkingEnabled;
     public final String reasoningEffort;
@@ -32,6 +33,7 @@ public final class AgentRequest{
     public final KnowledgeRepository knowledgeRepository;
     public final Set<String> enabledKnowledgePacks;
     public final boolean preferLogicSugar;
+    public final AgentSession session;
 
     private AgentRequest(Builder builder){
         task = builder.task;
@@ -46,6 +48,7 @@ public final class AgentRequest{
         apiKey = builder.apiKey;
         model = builder.model;
         maxOutputTokens = builder.maxOutputTokens;
+        contextWindowTokens = builder.contextWindowTokens;
         temperature = builder.temperature;
         thinkingEnabled = builder.thinkingEnabled;
         reasoningEffort = builder.reasoningEffort;
@@ -58,6 +61,7 @@ public final class AgentRequest{
             : new LinkedHashSet<>(builder.enabledKnowledgePacks);
         enabledKnowledgePacks = Collections.unmodifiableSet(packs);
         preferLogicSugar = sugarAvailable && enabledKnowledgePacks.contains(KnowledgeRepository.PACK_LOGICSUGAR_BLOCKS);
+        session = builder.session;
     }
 
     public static Builder builder(){ return new Builder(); }
@@ -74,7 +78,8 @@ public final class AgentRequest{
         private String endpoint = "";
         private String apiKey = "";
         private String model = "";
-        private int maxOutputTokens = 4096;
+        private int maxOutputTokens = 0;
+        private int contextWindowTokens = 0;
         private Double temperature;
         private boolean thinkingEnabled = true;
         private String reasoningEffort = "auto";
@@ -83,6 +88,7 @@ public final class AgentRequest{
         private KnowledgeRepository knowledgeRepository;
         private Set<String> enabledKnowledgePacks;
         private Boolean preferLogicSugar;
+        private AgentSession session;
 
         public Builder askPlayer(Cons<PlayerQuestion> value){ askPlayer = value; return this; }
         public Builder streaming(boolean value){ streaming = value; return this; }
@@ -95,7 +101,8 @@ public final class AgentRequest{
         public Builder endpoint(String value){ endpoint = value == null ? "" : value; return this; }
         public Builder apiKey(String value){ apiKey = value == null ? "" : value; return this; }
         public Builder model(String value){ model = value == null ? "" : value; return this; }
-        public Builder maxOutputTokens(int value){ maxOutputTokens = Math.max(1, value); return this; }
+        public Builder maxOutputTokens(int value){ maxOutputTokens = Math.max(0, value); return this; }
+        public Builder contextWindowTokens(int value){ contextWindowTokens = Math.max(0, value); return this; }
         public Builder temperature(Double value){ temperature = value; return this; }
         public Builder thinkingEnabled(boolean value){ thinkingEnabled = value; return this; }
         public Builder reasoningEffort(String value){ reasoningEffort = value == null || value.length() == 0 ? "auto" : value; return this; }
@@ -104,6 +111,7 @@ public final class AgentRequest{
         public Builder knowledgeRepository(KnowledgeRepository value){ knowledgeRepository = value; return this; }
         public Builder enabledKnowledgePacks(Set<String> value){ enabledKnowledgePacks = value; return this; }
         public Builder preferLogicSugar(Boolean value){ preferLogicSugar = value; return this; }
+        public Builder session(AgentSession value){ session = value; return this; }
         public AgentRequest build(){ return new AgentRequest(this); }
     }
 }

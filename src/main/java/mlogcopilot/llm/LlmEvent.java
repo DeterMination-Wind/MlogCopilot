@@ -11,6 +11,7 @@ public final class LlmEvent{
         TOOL_CALL,
         TOOL_RESULT,
         PROGRESS,
+        USAGE,
         DONE,
         ERROR
     }
@@ -20,24 +21,34 @@ public final class LlmEvent{
     public final String id;
     public final String name;
     public final String arguments;
+    public final int promptTokens;
+    public final int completionTokens;
+    public final int cachedTokens;
+    public final int totalTokens;
 
     // Opaque continuation data, scoped to the provider and kept out of activity logs.
     final String chatContext;
     final List<String> responseContext;
 
     private LlmEvent(Type type, String text, String id, String name, String arguments){
-        this(type, text, id, name, arguments, "", Collections.emptyList());
+        this(type, text, id, name, arguments, "", Collections.<String>emptyList(), 0, 0, 0, 0);
     }
 
-    private LlmEvent(Type type, String text, String id, String name, String arguments, String chatContext, List<String> responseContext){
+    private LlmEvent(Type type, String text, String id, String name, String arguments,
+                     String chatContext, List<String> responseContext,
+                     int promptTokens, int completionTokens, int cachedTokens, int totalTokens){
         this.type = type;
         this.text = text == null ? "" : text;
         this.id = id == null ? "" : id;
         this.name = name == null ? "" : name;
         this.arguments = arguments == null ? "" : arguments;
         this.chatContext = chatContext;
-        this.responseContext = responseContext.isEmpty() ? Collections.emptyList()
+        this.responseContext = responseContext.isEmpty() ? Collections.<String>emptyList()
             : Collections.unmodifiableList(new ArrayList<>(responseContext));
+        this.promptTokens = Math.max(0, promptTokens);
+        this.completionTokens = Math.max(0, completionTokens);
+        this.cachedTokens = Math.max(0, cachedTokens);
+        this.totalTokens = Math.max(0, totalTokens);
     }
 
     /** Counts private continuation fields without exposing them to the UI. */
@@ -60,7 +71,7 @@ public final class LlmEvent{
     }
 
     static LlmEvent toolCall(String id, String name, String arguments, String chatContext, List<String> responseContext){
-        return new LlmEvent(Type.TOOL_CALL, "", id, name, arguments, chatContext, responseContext);
+        return new LlmEvent(Type.TOOL_CALL, "", id, name, arguments, chatContext, responseContext, 0, 0, 0, 0);
     }
 
     public static LlmEvent toolResult(String id, String result){
@@ -69,6 +80,11 @@ public final class LlmEvent{
 
     public static LlmEvent progress(String value){
         return new LlmEvent(Type.PROGRESS, value, "", "", "");
+    }
+
+    public static LlmEvent usage(int promptTokens, int completionTokens, int cachedTokens, int totalTokens){
+        return new LlmEvent(Type.USAGE, "", "", "", "", "", Collections.<String>emptyList(),
+            promptTokens, completionTokens, cachedTokens, totalTokens);
     }
 
     public static LlmEvent done(){

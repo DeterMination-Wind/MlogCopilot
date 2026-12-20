@@ -27,21 +27,23 @@ class ProviderStreamTest{
               {"index":1,"function":{"arguments":"}"}}
             ]}}]}
             """);
-        assertTrue(events.isEmpty());
+        assertEquals(1, events.size());
+        assertEquals(LlmEvent.Type.REASONING_SUMMARY_DELTA, events.get(0).type);
+        assertEquals("opaque", events.get(0).text);
         stream.accept("", "{\"choices\":[{\"finish_reason\":\"tool_calls\"}]}");
         stream.accept("", "[DONE]");
         stream.finish();
 
-        assertEquals(3, events.size());
-        assertEquals(LlmEvent.Type.DONE, events.get(2).type);
-        assertEquals("a", events.get(0).id);
-        assertEquals(6, events.get(0).continuationLength());
-        assertEquals(0, events.get(1).continuationLength());
-        assertEquals("哪一台？", JsonSupport.parse(events.get(0).arguments).getString("question"));
-        assertEquals("{}", events.get(1).arguments);
+        assertEquals(4, events.size());
+        assertEquals(LlmEvent.Type.DONE, events.get(3).type);
+        assertEquals("a", events.get(1).id);
+        assertEquals(6, events.get(1).continuationLength());
+        assertEquals(0, events.get(2).continuationLength());
+        assertEquals("哪一台？", JsonSupport.parse(events.get(1).arguments).getString("question"));
+        assertEquals("{}", events.get(2).arguments);
 
         String reply = "左侧\n\"A\"";
-        LlmTurn turn = new LlmTurn("checking", events.subList(0, 2), List.of(reply, "ok"));
+        LlmTurn turn = new LlmTurn("checking", events.subList(1, 3), List.of(reply, "ok"));
         events.clear();
         LlmRequest request = LlmRequest.builder().userPrompt("generate").history(List.of(turn)).build()
             .toBuilder().followUp("repair").streaming(false).build();

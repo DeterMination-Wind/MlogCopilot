@@ -6,7 +6,10 @@ import arc.util.serialization.JsonValue;
 import mlogcopilot.game.*;
 import mlogcopilot.knowledge.KnowledgeRepository;
 import mlogcopilot.llm.JsonSupport;
+import mlogcopilot.mlog.MlogDiagnostic;
+import mlogcopilot.mlog.MlogValidationResult;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -14,7 +17,8 @@ import java.util.Set;
 /** Per-run tools. No mutable session state is installed on a shared registry. */
 final class WorkflowTools{
     static GameToolRegistry create(GameToolRegistry base, Cons<PlayerQuestion> ask, Cons<String> plan,
-                                   KnowledgeRepository knowledge, Set<String> enabledPacks, boolean privileged){
+                                   KnowledgeRepository knowledge, Set<String> enabledPacks, boolean privileged,
+                                   DraftBuffer draftBuffer){
         GameToolRegistry tools = new GameToolRegistry();
         tools.registerAll(base.all());
         if(ask != null){
@@ -80,7 +84,102 @@ final class WorkflowTools{
                     return ToolResult.ok(toJson(result));
                 }));
         }
+
+        if(draftBuffer != null){
+            registerDraftTools(tools, draftBuffer, privileged);
+        }
         return tools;
+    }
+
+    private static void registerDraftTools(GameToolRegistry tools, DraftBuffer draft, boolean privileged){
+        tools.register(new ContextTool("get_draft",
+            "Read the current working code draft (line-numbered, paginated) with revision and hash.",
+            "{\"type\":\"object\",\"properties\":{\"startLine\":{\"type\":\"integer\",\"minimum\":1},\"maxLines\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}}}",
+            (snapshot, args) -> {
+                String[] lines = draft.lines();
+                int startLine = Math.max(1, intArg(args, "startLine", 1));
+                int maxLines = Math.max(1, Math.min(200, intArg(args, "maxLines", 120)));
+                int from = Math.min(lines.length, startLine - 1);
+                int to = Math.min(lines.length, from + maxLines);
+                StringBuilder numbered = new StringBuilder();
+                for(int i = from; i < to; i++){
+                    if(i > from) numbered.append('\n');
+                    numbered.append(i + 1).append(": ").append(lines[i]);
+                }
+                JsonValue out = JsonSupport.object();
+                JsonSupport.put(out, "revision", draft.revision());
+                JsonSupport.put(out, "hash", draft.hash());
+                JsonSupport.put(out, "totalLines", lines.length);
+                JsonSupport.put(out, "startLine", startLine);
+                JsonSupport.put(out, "returnedLines", to - from);
+                JsonSupport.put(out, "hasMore", to < lines.length);
+                JsonSupport.put(out, "code", numbered.toString());
+                return ToolResult.ok(out);
+            }));
+
+        tools.register(new ContextTool("set_draft",
+            "Replace the entire working code draft and immediately validate it in-game. Returns revision, hash, and diagnostics.",
+            "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"maxLength\":60000}},\"required\":[\"code\"]}",
+            (snapshot, args) -> {
+                String code = JsonSupport.string(args, "code", "");
+                if(code.trim().isEmpty()) return ToolResult.error("Missing non-empty code");
+                MlogValidationResult validation = draft.set(code, privileged, snapshotLinks(snapshot));
+                return ToolResult.ok(draftValidationJson(draft, validation));
+            }));
+
+        tools.register(new ContextTool("edit_draft",
+            "Surgically replace lines [startLine..endLine] (1-based inclusive; use endLine = startLine - 1 to insert) in the working draft and immediately validate it.",
+            "{\"type\":\"object\",\"properties\":{\"startLine\":{\"type\":\"integer\",\"minimum\":1},\"endLine\":{\"type\":\"integer\",\"minimum\":0},\"replacement\":{\"type\":\"string\",\"maxLength\":30000},\"baseHash\":{\"type\":\"string\",\"maxLength\":80}},\"required\":[\"startLine\",\"endLine\",\"replacement\"]}",
+            (snapshot, args) -> {
+                JsonValue start = JsonSupport.child(args, "startLine");
+                JsonValue end = JsonSupport.child(args, "endLine");
+                if(start == null || !start.isNumber() || end == null || !end.isNumber()){
+                    return ToolResult.error("startLine and endLine must be integers");
+                }
+                String replacement = JsonSupport.string(args, "replacement", "");
+                String baseHash = JsonSupport.string(args, "baseHash", "");
+                try{
+                    MlogValidationResult validation = draft.applyPatch(
+                        start.asInt(), end.asInt(), replacement, baseHash, privileged, snapshotLinks(snapshot));
+                    return ToolResult.ok(draftValidationJson(draft, validation));
+                }catch(RuntimeException error){
+                    return ToolResult.error(error.getMessage());
+                }
+            }));
+
+        tools.register(new ContextTool("validate_draft",
+            "Validate the current working code draft against the focused processor's links and instruction budget.",
+            "{\"type\":\"object\",\"properties\":{}}",
+            (snapshot, args) -> {
+                MlogValidationResult validation = draft.validate(privileged, snapshotLinks(snapshot));
+                return ToolResult.ok(draftValidationJson(draft, validation));
+            }));
+    }
+
+    private static Set<String> snapshotLinks(GameSnapshot snapshot){
+        if(snapshot == null || snapshot.focusedProcessor == null) return null;
+        return new HashSet<>(snapshot.focusedProcessor.linkNames());
+    }
+
+    private static JsonValue draftValidationJson(DraftBuffer draft, MlogValidationResult validation){
+        JsonValue out = JsonSupport.object();
+        JsonSupport.put(out, "revision", draft.revision());
+        JsonSupport.put(out, "hash", draft.hash());
+        JsonSupport.put(out, "lineCount", draft.lineCount());
+        JsonSupport.put(out, "valid", !validation.hasErrors());
+        JsonSupport.put(out, "instructionCount", validation.instructionCount);
+        JsonSupport.put(out, "maxInstructions", mindustry.logic.LExecutor.maxInstructions);
+        JsonValue diagnostics = JsonSupport.array();
+        for(MlogDiagnostic d : validation.diagnostics){
+            JsonValue item = JsonSupport.object();
+            JsonSupport.put(item, "severity", d.severity.name());
+            JsonSupport.put(item, "line", d.line);
+            JsonSupport.put(item, "message", d.message);
+            diagnostics.addChild(item);
+            diagnostics.size++;
+        }
+        JsonSupport.put(out, "diagnostics", diagnostics);
+        return out;
     }
 
     private static int intArg(JsonValue args, String name, int fallback){
@@ -127,5 +226,24 @@ final class WorkflowTools{
         public String description(){ return description; }
         public JsonValue schema(){ return JsonSupport.parse(schema); }
         public ToolResult execute(GameSnapshot snapshot, JsonValue args){ return execute.get(args); }
+    }
+
+    private interface BiFunc<A, B, R>{
+        R get(A a, B b);
+    }
+
+    private static final class ContextTool implements GameTool{
+        private final String name, description, schema;
+        private final BiFunc<GameSnapshot, JsonValue, ToolResult> execute;
+        ContextTool(String name, String description, String schema, BiFunc<GameSnapshot, JsonValue, ToolResult> execute){
+            this.name = name;
+            this.description = description;
+            this.schema = schema;
+            this.execute = execute;
+        }
+        public String name(){ return name; }
+        public String description(){ return description; }
+        public JsonValue schema(){ return JsonSupport.parse(schema); }
+        public ToolResult execute(GameSnapshot snapshot, JsonValue args){ return execute.get(snapshot, args); }
     }
 }

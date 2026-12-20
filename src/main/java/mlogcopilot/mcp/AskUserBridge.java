@@ -7,7 +7,7 @@ import mlogcopilot.game.ToolResult;
 import mlogcopilot.llm.JsonSupport;
 import java.io.*;
 import java.net.*;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.UUID;
 
 /** Optional local transport for tools/ask-user.mjs. Its only capability is asking a question. */
@@ -15,6 +15,7 @@ public final class AskUserBridge implements AutoCloseable{
     private final Cons<PlayerQuestion> dispatch;
     private final ServerSocket server;
     private final Thread worker;
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
     private final String token = UUID.randomUUID().toString();
     private volatile PlayerQuestion current;
 
@@ -39,8 +40,8 @@ public final class AskUserBridge implements AutoCloseable{
                 byte[] data = new byte[8192];
                 int length = 0, next;
                 while(length < data.length && (next = input.read()) >= 0 && next != '\n') data[length++] = (byte)next;
-                if(length == data.length) continue;
-                String line = new String(data, 0, length, StandardCharsets.UTF_8);
+                if(length == data.length){ socket.getOutputStream().write((ToolResult.error("Request too large").text + "\n").getBytes(UTF_8)); continue; }
+                String line = new String(data, 0, length, UTF_8);
                 if(!line.startsWith(token + " ")) continue;
                 ToolResult result;
                 try{
@@ -60,7 +61,7 @@ public final class AskUserBridge implements AutoCloseable{
                 }catch(IllegalArgumentException invalid){
                     result = ToolResult.error(invalid.getMessage());
                 }
-                socket.getOutputStream().write((result.text + "\n").getBytes(StandardCharsets.UTF_8));
+                socket.getOutputStream().write((result.text + "\n").getBytes(UTF_8));
             }catch(InterruptedException stopped){
                 return;
             }catch(IOException | RuntimeException ignored){

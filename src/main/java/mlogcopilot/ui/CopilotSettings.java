@@ -23,6 +23,8 @@ public final class CopilotSettings{
     public static final String KEY_MAX_TOOLS = "mlogcopilot.max-tool-rounds";
     public static final String KEY_MAX_REPAIRS = "mlogcopilot.max-repair-attempts";
     public static final String KEY_MAX_OUTPUT_TOKENS = "mlogcopilot.max-output-tokens";
+    public static final String KEY_DETECTED_CONTEXT_WINDOW = "mlogcopilot.detected-context-window";
+    public static final String KEY_DETECTED_CONTEXT_MODEL = "mlogcopilot.detected-context-model";
     public static final String KEY_TEMPERATURE = "mlogcopilot.temperature-tenths";
     public static final String KEY_THINKING_ENABLED = "mlogcopilot.thinking-enabled";
     public static final String KEY_REASONING_EFFORT = "mlogcopilot.reasoning-effort";
@@ -145,11 +147,48 @@ public final class CopilotSettings{
     }
 
     public static int maxOutputTokens(){
-        return Core.settings == null ? 4096 : clamp(Core.settings.getInt(KEY_MAX_OUTPUT_TOKENS, 4096), 256, 16384);
+        if(Core.settings == null || !Core.settings.has(KEY_MAX_OUTPUT_TOKENS)) return 0;
+        int raw = Core.settings.getInt(KEY_MAX_OUTPUT_TOKENS, 0);
+        if(raw <= 0) return 0;
+        return clamp(raw, 256, mlogcopilot.llm.ModelLimits.MAX_MANUAL_OUTPUT_TOKENS);
     }
 
     public static void saveMaxOutputTokens(int value){
-        if(Core.settings != null) Core.settings.put(KEY_MAX_OUTPUT_TOKENS, clamp(value, 256, 16384));
+        if(Core.settings != null){
+            int normalized = value <= 0 ? 0 : clamp(value, 256, mlogcopilot.llm.ModelLimits.MAX_MANUAL_OUTPUT_TOKENS);
+            Core.settings.put(KEY_MAX_OUTPUT_TOKENS, normalized);
+        }
+    }
+
+    public static int detectedContextWindow(String model){
+        return detectedContextWindow(endpoint(), model);
+    }
+
+    public static int detectedContextWindow(String endpointUrl, String model){
+        if(Core.settings == null || model == null || model.trim().isEmpty()) return 0;
+        String savedScope = getString(KEY_DETECTED_CONTEXT_MODEL, "").trim();
+        String expectedScope = contextScopeKey(endpointUrl, model);
+        if(!savedScope.equalsIgnoreCase(expectedScope)) return 0;
+        int ctx = getInt(KEY_DETECTED_CONTEXT_WINDOW, 0);
+        return ctx >= mlogcopilot.llm.ModelLimits.MIN_CONTEXT_WINDOW ? ctx : 0;
+    }
+
+    public static void saveDetectedContextWindow(String model, int contextLength){
+        saveDetectedContextWindow(endpoint(), model, contextLength);
+    }
+
+    public static void saveDetectedContextWindow(String endpointUrl, String model, int contextLength){
+        if(Core.settings == null || model == null || model.trim().isEmpty()) return;
+        if(contextLength < mlogcopilot.llm.ModelLimits.MIN_CONTEXT_WINDOW) return;
+        Core.settings.put(KEY_DETECTED_CONTEXT_MODEL, contextScopeKey(endpointUrl, model));
+        Core.settings.put(KEY_DETECTED_CONTEXT_WINDOW, contextLength);
+    }
+
+    private static String contextScopeKey(String endpointUrl, String model){
+        URI uri = parseEndpoint(endpointUrl);
+        String origin = uri == null ? "" : (uri.getScheme().toLowerCase(Locale.ROOT) + "://"
+            + uri.getHost().toLowerCase(Locale.ROOT) + ":" + port(uri));
+        return origin + "|" + model.trim();
     }
 
     public static int temperatureTenths(){

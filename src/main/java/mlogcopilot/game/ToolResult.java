@@ -25,6 +25,7 @@ public final class ToolResult{
         JsonValue compact = JsonSupport.object();
         JsonSupport.put(compact, "truncated", true);
         JsonSupport.put(compact, "fullLength", json.length());
+        JsonSupport.put(compact, "hint", "Result was truncated. Narrow with query, offset, or line ranges (startLine/endLine).");
         JsonSupport.put(compact, "preview", TextUtil.limit(json, 5000));
         return new ToolResult(true, value, JsonSupport.json(compact), true);
     }

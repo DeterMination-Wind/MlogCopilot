@@ -15,6 +15,7 @@ public final class LlmRequest{
     public final String userPrompt;
     public final List<LlmTurn> history;
     public final String followUp;
+    public final String compactedSummary;
     public final boolean streaming;
     public final int timeoutMillis;
     public final int maxOutputTokens;
@@ -33,6 +34,7 @@ public final class LlmRequest{
         userPrompt = builder.userPrompt;
         history = Collections.unmodifiableList(new ArrayList<>(builder.history));
         followUp = builder.followUp;
+        compactedSummary = builder.compactedSummary;
         streaming = builder.streaming;
         timeoutMillis = builder.timeoutMillis;
         maxOutputTokens = builder.maxOutputTokens;
@@ -53,6 +55,7 @@ public final class LlmRequest{
             .userPrompt(userPrompt)
             .history(history)
             .followUp(followUp)
+            .compactedSummary(compactedSummary)
             .streaming(streaming)
             .timeoutMillis(timeoutMillis)
             .maxOutputTokens(maxOutputTokens)
@@ -76,6 +79,7 @@ public final class LlmRequest{
         private String userPrompt = "";
         private final List<LlmTurn> history = new ArrayList<>();
         private String followUp = "";
+        private String compactedSummary = "";
         private boolean streaming = true;
         private int timeoutMillis = 60_000;
         private int maxOutputTokens = 2048;
@@ -91,7 +95,8 @@ public final class LlmRequest{
         public Builder model(String value){ model = value == null ? "" : value; return this; }
         public Builder systemPrompt(String value){ systemPrompt = value == null ? "" : value; return this; }
         public Builder userPrompt(String value){ userPrompt = value == null ? "" : value; return this; }
-        public Builder maxOutputTokens(int value){ maxOutputTokens = Math.max(1, value); return this; }
+        public Builder maxOutputTokens(int value){ maxOutputTokens = Math.max(0, value); return this; }
+        public Builder compactedSummary(String value){ compactedSummary = value == null ? "" : value; return this; }
         public Builder temperature(Double value){ temperature = value; return this; }
         public Builder thinkingEnabled(boolean value){ thinkingEnabled = value; return this; }
         public Builder reasoningEffort(String value){ reasoningEffort = value == null || value.length() == 0 ? "auto" : value; return this; }

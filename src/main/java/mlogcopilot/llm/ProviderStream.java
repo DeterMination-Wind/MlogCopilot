@@ -56,6 +56,35 @@ abstract class ProviderStream implements SseHttpClient.EventConsumer{
         listener.onEvent(LlmEvent.text(value));
     }
 
+    void emitUsage(JsonValue usage){
+        if(usage == null || !usage.isObject()) return;
+        int prompt = intField(usage, "prompt_tokens", intField(usage, "input_tokens", 0));
+        int completion = intField(usage, "completion_tokens", intField(usage, "output_tokens", 0));
+        int total = intField(usage, "total_tokens", prompt + completion);
+        int cached = 0;
+        JsonValue promptDetails = child(usage, "prompt_tokens_details");
+        if(promptDetails != null && promptDetails.isObject()){
+            cached = intField(promptDetails, "cached_tokens", 0);
+        }
+        if(cached == 0){
+            JsonValue inputDetails = child(usage, "input_tokens_details");
+            if(inputDetails != null && inputDetails.isObject()){
+                cached = intField(inputDetails, "cached_tokens", 0);
+            }
+        }
+        if(cached == 0){
+            cached = intField(usage, "prompt_cache_hit_tokens", intField(usage, "cache_read_input_tokens", 0));
+        }
+        if(prompt > 0 || completion > 0 || total > 0){
+            listener.onEvent(LlmEvent.usage(prompt, completion, cached, total));
+        }
+    }
+
+    private static int intField(JsonValue obj, String key, int fallback){
+        JsonValue v = child(obj, key);
+        return v != null && v.isNumber() ? v.asInt() : fallback;
+    }
+
     PartialCall call(int index){
         if(index < 0) throw new IllegalStateException("Invalid tool call index");
         PartialCall call = calls.get(index);

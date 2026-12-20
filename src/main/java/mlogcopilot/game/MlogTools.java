@@ -14,7 +14,8 @@ import mlogcopilot.mlog.MlogValidator;
 import mlogcopilot.util.Hashing;
 import mlogcopilot.util.TextUtil;
 
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
+import mlogcopilot.mlog.MlogSimulator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -30,7 +31,7 @@ final class MlogTools{
         ProcessorSnapshot target = snapshot.focusedProcessor;
         if(!args.has("code") && target == null) throw new IllegalArgumentException("No focused processor. Pass code explicitly.");
         String code = args.getString("code", target == null ? "" : target.code);
-        if(code.length() > MlogValidator.MAX_SOURCE_BYTES || code.getBytes(StandardCharsets.UTF_8).length > MlogValidator.MAX_SOURCE_BYTES){
+        if(code.length() > MlogValidator.MAX_SOURCE_BYTES || code.getBytes(Charset.forName("UTF-8")).length > MlogValidator.MAX_SOURCE_BYTES){
             throw new IllegalArgumentException("Source exceeds " + MlogValidator.MAX_SOURCE_BYTES + " UTF-8 bytes");
         }
         return code;
@@ -39,7 +40,8 @@ final class MlogTools{
     static JsonValue validate(GameSnapshot snapshot, JsonValue args){
         ProcessorSnapshot target = snapshot.focusedProcessor;
         String code = code(snapshot, args);
-        boolean world = target != null ? target.privileged : args.getBoolean("world", false);
+        boolean requestedWorld = args.has("world") && args.getBoolean("world", false);
+        boolean world = target != null ? target.privileged : requestedWorld;
         MlogValidationResult validation = new MlogValidator().validateInGame(code, world,
             target == null ? null : new HashSet<>(target.linkNames()));
         JsonValue result = object(), problems = array();
@@ -71,6 +73,9 @@ final class MlogTools{
         put(result, "compressedBytes", bytes);
         put(result, "compressedLimit", 16000);
         put(result, "storage", target == null ? "estimate-without-links" : bytes > 16000 ? "exceeded" : "fits");
+        if(target != null && args.has("world") && requestedWorld != target.privileged){
+            put(result, "worldOverrideWarning", "Ignored world=" + requestedWorld + " because focused processor privileged=" + target.privileged);
+        }
         put(result, "ok", !validation.hasErrors() && bytes <= 16000);
         return result;
     }
@@ -158,9 +163,34 @@ final class MlogTools{
         String proposed = patch.apply(source);
         JsonValue result = object();
         put(result, "baseHash", baseHash);
+        put(result, "newHash", Hashing.sha256(proposed));
         put(result, "instructions", MlogLexer.scan(proposed).instructionCount);
         put(result, "truncated", proposed.length() > 5000);
         put(result, "preview", TextUtil.limit(proposed, 5000));
         return result;
+    }
+
+    static JsonValue simulate(GameSnapshot snapshot, JsonValue args){
+        ProcessorSnapshot target = snapshot.focusedProcessor;
+        String src = code(snapshot, args);
+        boolean world = target != null ? target.privileged : args.getBoolean("world", false);
+        int maxSteps = args.getInt("maxSteps", MlogSimulator.DEFAULT_MAX_STEPS);
+        Map<String, Object> mockVars = new LinkedHashMap<>();
+        String rawVars = args.getString("mockVars", "").trim();
+        if(!rawVars.isEmpty()){
+            try{
+                JsonValue parsed = parse(rawVars);
+                if(parsed != null && parsed.isObject()){
+                    for(JsonValue child = parsed.child; child != null; child = child.next){
+                        if(child.name == null) continue;
+                        if(child.isNumber()) mockVars.put(child.name, Double.valueOf(child.asDouble()));
+                        else if(child.isBoolean()) mockVars.put(child.name, Boolean.valueOf(child.asBoolean()));
+                        else if(child.isString()) mockVars.put(child.name, child.asString());
+                    }
+                }
+            }catch(RuntimeException ignored){
+            }
+        }
+        return MlogSimulator.simulate(src, world, maxSteps, mockVars);
     }
 }

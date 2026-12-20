@@ -2,6 +2,9 @@ package mlogcopilot.mlog;
 
 import mlogcopilot.util.Hashing;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public final class MlogPatch{
     public final String processorId;
     public final String baseCodeHash;
@@ -23,20 +26,32 @@ public final class MlogPatch{
 
     public String apply(String currentCode){
         if(!matches(currentCode)) throw new IllegalStateException("Processor code changed while the request was running");
-        String source = currentCode == null ? "" : currentCode;
-        String[] lines = source.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
-        if(statementStart > lines.length || statementEnd > lines.length) throw new IllegalArgumentException("Patch range is outside the processor code");
-        StringBuilder result = new StringBuilder();
-        for(int i = 0; i < statementStart; i++){
-            if(i > 0) result.append('\n');
-            result.append(lines[i]);
+        String source = currentCode == null ? "" : currentCode.replace("\r\n", "\n").replace('\r', '\n');
+        List<String> lines = new ArrayList<>();
+        if(!source.isEmpty()){
+            String[] split = source.split("\n", -1);
+            for(String s : split) lines.add(s);
         }
-        if(result.length() > 0 && replacement.length() > 0) result.append('\n');
-        result.append(replacement);
-        for(int i = statementEnd; i < lines.length; i++){
-            if(result.length() > 0) result.append('\n');
-            result.append(lines[i]);
+        int start = statementStart;
+        int end = statementEnd;
+        // Allow [0, 1) on an empty source for backwards compatibility with callers treating "" as 1 empty line
+        if(lines.isEmpty() && start == 0 && end == 1) end = 0;
+        if(start > lines.size() || end > lines.size()){
+            throw new IllegalArgumentException("Patch range [" + start + ", " + end + ") is outside code line count " + lines.size());
         }
-        return result.toString();
+        List<String> result = new ArrayList<>(lines.size());
+        for(int i = 0; i < start; i++) result.add(lines.get(i));
+        String normRep = replacement.replace("\r\n", "\n").replace('\r', '\n');
+        if(!normRep.isEmpty()){
+            String[] repLines = normRep.split("\n", -1);
+            for(String r : repLines) result.add(r);
+        }
+        for(int i = end; i < lines.size(); i++) result.add(lines.get(i));
+        StringBuilder out = new StringBuilder();
+        for(int i = 0; i < result.size(); i++){
+            if(i > 0) out.append('\n');
+            out.append(result.get(i));
+        }
+        return out.toString();
     }
 }

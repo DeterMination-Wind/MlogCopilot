@@ -19,6 +19,7 @@ import mlogcopilot.knowledge.KnowledgePack;
 import mlogcopilot.knowledge.KnowledgeRepository;
 import mlogcopilot.llm.LlmProvider;
 import mlogcopilot.llm.LlmRequest;
+import mlogcopilot.llm.ModelLimits;
 import mlogcopilot.mlog.SugarBridge;
 
 import java.util.LinkedHashSet;
@@ -42,9 +43,15 @@ public final class SettingsDialog{
     private String effort = CopilotSettings.reasoningEffort();
     private TextButton profile;
     private CheckBox remember, thinking, stream, hud;
-    private Slider temperature, tokens, tools, repairs, timeout;
+    private Slider temperature, tools, repairs, timeout;
+    private TextField tokensField;
     private AtomicBoolean probe;
     private boolean wide;
+
+    // Deferred probe metadata: persisted only when user clicks Save.
+    private String pendingDetectedEndpoint = "";
+    private String pendingDetectedModel = "";
+    private int pendingDetectedContextWindow = 0;
 
     public static void show(){
         new SettingsDialog().dialog.show();
@@ -174,7 +181,19 @@ public final class SettingsDialog{
         tools = slider("max-tool-rounds", 1, 100, 1, limits.maxToolRounds);
         repairs = slider("max-repair-attempts", 0, 50, 1, limits.maxRepairAttempts);
         timeout = slider("setup.timeout", 10, 600, 10, CopilotSettings.timeoutSeconds());
-        tokens = slider("max-output-tokens", 256, 16384, 256, CopilotSettings.maxOutputTokens());
+        agent.add("@mlogcopilot.max-output-tokens").left().padTop(4).row();
+        tokensField = new TextField(CopilotSettings.maxOutputTokens() <= 0 ? "" : String.valueOf(CopilotSettings.maxOutputTokens()));
+        tokensField.setMessageText(Core.bundle != null ? Core.bundle.get("mlogcopilot.max-output-hint", "Auto (0 or empty) / up to 1048576") : "Auto (0 or empty) / up to 1048576");
+        tokensField.setFilter(TextField.TextFieldFilter.digitsOnly);
+        tokensField.changed(this::edited);
+        agent.add(tokensField).height(44).row();
+        Table tokenPresets = agent.table().get();
+        agent.row();
+        tokenPresetButton(tokenPresets, "@mlogcopilot.max-output-auto", 0);
+        tokenPresetButton(tokenPresets, "16K", 16384);
+        tokenPresetButton(tokenPresets, "64K", 65536);
+        tokenPresetButton(tokenPresets, "128K", 131072);
+        tokenPresetButton(tokenPresets, "1M", 1048576);
         temperature = slider("temperature", -1, 20, 1, CopilotSettings.temperatureTenths());
         thinking = toggle(agent, "@mlogcopilot.thinking-enabled", CopilotSettings.thinkingEnabled());
         agent.add("@mlogcopilot.reasoning-effort").left().row();
@@ -192,12 +211,32 @@ public final class SettingsDialog{
             tools.setValue(AgentLimits.DEFAULT_TOOL_ROUNDS);
             repairs.setValue(AgentLimits.DEFAULT_REPAIR_ATTEMPTS);
             timeout.setValue(120);
-            tokens.setValue(4096);
+            tokensField.setText("");
             temperature.setValue(-1);
             edited();
         }).minHeight(44).row();
     }
 
+    private void tokenPresetButton(Table row, String label, int value){
+        row.button(label, Styles.flatTogglet, () -> {
+            tokensField.setText(value <= 0 ? "" : String.valueOf(value));
+            edited();
+        }).height(36).growX().uniformX().minWidth(0).pad(1f)
+            .checked(b -> parseMaxOutputTokens() == value);
+    }
+
+    private int parseMaxOutputTokens(){
+        if(tokensField == null) return 0;
+        String raw = tokensField.getText().trim();
+        if(raw.isEmpty()) return 0;
+        try{
+            long parsed = Long.parseLong(raw);
+            if(parsed <= 0) return 0;
+            return (int)Math.min(ModelLimits.MAX_MANUAL_OUTPUT_TOKENS, parsed);
+        }catch(NumberFormatException ignored){
+            return ModelLimits.MAX_MANUAL_OUTPUT_TOKENS;
+        }
+    }
 
     private void buildKnowledge(){
         knowledge.clearChildren();
@@ -319,6 +358,7 @@ public final class SettingsDialog{
         row.label(() -> {
             int v = (int)slider.getValue();
             if("temperature".equals(key)) return v < 0 ? "@mlogcopilot.temperature-auto" : String.valueOf(v / 10f);
+            if("max-output-tokens".equals(key)) return v <= 0 ? "@mlogcopilot.max-output-auto" : String.valueOf(v);
             return String.valueOf(v);
         }).color(Pal.accent).right().padLeft(8f);
         return slider;
@@ -338,14 +378,20 @@ public final class SettingsDialog{
     private void save(){
         edited();
         if(!validation().isEmpty()) return;
-        CopilotSettings.save(platform, endpoint.getText().trim(), model.getText().trim(), token.getText().trim(),
+        String ep = endpoint.getText().trim();
+        String mdl = model.getText().trim();
+        CopilotSettings.save(platform, ep, mdl, token.getText().trim(),
             remember.isChecked(), (int)tools.getValue(), (int)repairs.getValue());
         CopilotSettings.saveOptions(hud.isChecked(), stream.isChecked(), (int)timeout.getValue(), protocol);
-        CopilotSettings.saveMaxOutputTokens((int)tokens.getValue());
+        CopilotSettings.saveMaxOutputTokens(parseMaxOutputTokens());
         CopilotSettings.saveTemperatureTenths((int)temperature.getValue());
         CopilotSettings.setThinkingEnabled(thinking.isChecked());
         CopilotSettings.setReasoningEffort(effort);
         CopilotSettings.saveKnowledgePacks(selectedPacks);
+        if(pendingDetectedContextWindow >= ModelLimits.MIN_CONTEXT_WINDOW
+            && ep.equals(pendingDetectedEndpoint) && mdl.equalsIgnoreCase(pendingDetectedModel)){
+            CopilotSettings.saveDetectedContextWindow(ep, mdl, pendingDetectedContextWindow);
+        }
         dialog.hide();
     }
 
@@ -371,13 +417,41 @@ public final class SettingsDialog{
             long start = System.nanoTime();
             String error = ProviderProbe.run(provider, request);
             long elapsed = (System.nanoTime() - start) / 1000000L;
+            ModelLimits.ProbeResult detected = error.isEmpty()
+                ? ModelLimits.detect(request.endpoint, request.apiKey, request.model, 5000)
+                : null;
             if(cancelled.get()) return;
             Core.app.post(() -> {
                 if(probe != cancelled) return;
                 probe = null;
                 feedback.setColor(error.isEmpty() ? Pal.accent : Pal.remove);
-                feedback.setText(error.isEmpty() ? Core.bundle.get("mlogcopilot.setup.test-ok") + " · " + elapsed + " ms"
-                    : "@mlogcopilot.setup." + error);
+                if(!error.isEmpty()){
+                    feedback.setText("@mlogcopilot.setup." + error);
+                }else{
+                    String msg = Core.bundle.get("mlogcopilot.setup.test-ok") + " · " + elapsed + " ms";
+                    if(detected != null){
+                        if(detected.contextLength >= ModelLimits.MIN_CONTEXT_WINDOW){
+                            pendingDetectedEndpoint = request.endpoint;
+                            pendingDetectedModel = request.model;
+                            pendingDetectedContextWindow = detected.contextLength;
+                        }
+                        if(detected.hasLimit()){
+                            String limitLabel = Core.bundle.get("mlogcopilot.setup.detected-max-output", "Max output: {0}");
+                            msg += " · " + limitLabel.replace("{0}", String.valueOf(detected.maxOutputTokens));
+                            if(detected.contextLength > 0){
+                                msg += " / ctx " + (detected.contextLength / 1000) + "k";
+                            }
+                            int curTokens = parseMaxOutputTokens();
+                            // Clamp downward if manual setting exceeds probed model cap; never silently overwrite Auto (0).
+                            if(curTokens > 0 && curTokens > detected.maxOutputTokens){
+                                tokensField.setText(String.valueOf(Math.min(ModelLimits.MAX_MANUAL_OUTPUT_TOKENS, detected.maxOutputTokens)));
+                            }
+                        }else if(detected.contextLength > 0){
+                            msg += " · ctx " + (detected.contextLength / 1000) + "k";
+                        }
+                    }
+                    feedback.setText(msg);
+                }
             });
         }, "MlogCopilot-probe");
         worker.setDaemon(true);

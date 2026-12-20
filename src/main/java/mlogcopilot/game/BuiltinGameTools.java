@@ -23,7 +23,7 @@ public final class BuiltinGameTools{
         tools.add(new SimpleTool("inspect_tile", "Inspect one captured tile by tile coordinates.", schema("x", "y"), BuiltinGameTools::tile));
         tools.add(new SimpleTool("inspect_region", "Page captured tiles in an inclusive rectangle. Use nextOffset to continue.", schema("x", "y", "x2", "y2", "offset?"), BuiltinGameTools::region));
         tools.add(new SimpleTool("list_buildings", "Page captured buildings. Optional query matches a block name.", schema("offset?", "query?"), BuiltinGameTools::buildings));
-        tools.add(new SimpleTool("inspect_processor", "Inspect focused processor. Use offset for code characters and linkOffset for links.", schema("offset?", "linkOffset?"), BuiltinGameTools::processor));
+        tools.add(new SimpleTool("inspect_processor", "Inspect focused processor (including runtime vars, counter, printBuffer, and linked memory) or another processor by id.", schema("id?", "offset?", "linkOffset?"), BuiltinGameTools::processor));
         tools.add(new SimpleTool("list_processors", "Page captured processor summaries in tile order.", schema("offset?"), BuiltinGameTools::processors));
         tools.add(new SimpleTool("count_units", "Count captured units grouped by team and type.", schema(), BuiltinGameTools::countUnits));
         tools.add(new SimpleTool("list_units", "Page captured units in world coordinates. Optional query matches a type.", schema("offset?", "query?"), BuiltinGameTools::units));
@@ -34,6 +34,8 @@ public final class BuiltinGameTools{
         tools.add(new SimpleTool("check_mlog_links", "Compare read/write, printflush, drawflush and getlink operands to actual processor links. Defaults to focused code.", schema("code?"), MlogTools::links));
         tools.add(new SimpleTool("preview_mlog_patch", "Preview replacing physical lines [start,end), zero based, without writing. Supply code or use focused code. Optional baseHash guards stale sources.", schema("code?", "start", "end", "replacement", "baseHash?"), MlogTools::patch));
         tools.add(new SimpleTool("plan_module", "Find empty processors and their links in an inclusive tile rectangle. Does not modify the map.", schema("x", "y", "x2", "y2", "offset?"), BuiltinGameTools::module));
+        tools.add(new SimpleTool("simulate_mlog", "Dry-run Mlog/LogicSugar in an isolated offline LExecutor sandbox (zero world side effects). Returns printBuffer, final vars, stepsRun, and errors. Optional mockVars JSON string.", schema("code?", "maxSteps?", "mockVars?", "world?"), MlogTools::simulate));
+        tools.add(new SimpleTool("search_code", "Search lines in the focused processor code by case-insensitive substring and return 0-based line numbers.", schema("query"), BuiltinGameTools::searchCode));
         return tools;
     }
 
@@ -54,7 +56,7 @@ public final class BuiltinGameTools{
             boolean optional = key.endsWith("?");
             String name = optional ? key.substring(0, key.length() - 1) : key;
             String type = switch(name){
-                case "code", "replacement", "baseHash", "query" -> "string";
+                case "code", "replacement", "baseHash", "query", "mockVars" -> "string";
                 case "world" -> "boolean";
                 default -> "integer";
             };
@@ -86,6 +88,33 @@ public final class BuiltinGameTools{
             };
             if(!valid) throw new IllegalArgumentException("Invalid " + arg.name + ", expected " + spec.getString("type"));
         }
+    }
+
+
+    private static JsonValue searchCode(GameSnapshot snapshot, JsonValue args){
+        ProcessorSnapshot proc = snapshot.focusedProcessor;
+        if(proc == null) throw new IllegalArgumentException("No focused processor");
+        String q = args.getString("query", "").trim().toLowerCase(Locale.ROOT);
+        if(q.isEmpty()) throw new IllegalArgumentException("Expected non-empty query");
+        String[] lines = proc.code.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        JsonValue matches = array();
+        int total = 0;
+        for(int i = 0; i < lines.length; i++){
+            if(lines[i].toLowerCase(Locale.ROOT).contains(q)){
+                total++;
+                if(matches.size < 40){
+                    JsonValue item = object();
+                    put(item, "line", i);
+                    put(item, "text", TextUtil.limit(lines[i], 160));
+                    append(matches, item);
+                }
+            }
+        }
+        JsonValue out = object();
+        put(out, "query", q);
+        put(out, "totalMatches", total);
+        put(out, "matches", matches);
+        return out;
     }
 
     private static JsonValue context(GameSnapshot snapshot, JsonValue args){
@@ -142,7 +171,8 @@ public final class BuiltinGameTools{
             if(page.include()) append(page.values, tileJson(tile));
         }
         JsonValue result = page.finish();
-        put(result, "outsideSnapshot", page.count < (maxX - minX + 1L) * (maxY - minY + 1L));
+        double expectedArea = (double)(maxX - minX + 1L) * (double)(maxY - minY + 1L);
+        put(result, "outsideSnapshot", page.count < expectedArea);
         return result;
     }
 
@@ -161,8 +191,35 @@ public final class BuiltinGameTools{
 
     private static JsonValue processor(GameSnapshot snapshot, JsonValue args){
         ProcessorSnapshot processor = snapshot.focusedProcessor;
+        if(args.has("id")){
+            int targetId = args.getInt("id");
+            processor = null;
+            for(ProcessorSnapshot candidate : snapshot.processors){
+                if(candidate.id == targetId){ processor = candidate; break; }
+            }
+            if(processor == null && snapshot.focusedProcessor != null && snapshot.focusedProcessor.id == targetId){
+                processor = snapshot.focusedProcessor;
+            }
+            if(processor == null) throw new IllegalArgumentException("Processor id " + targetId + " not found in snapshot");
+        }
         if(processor == null) throw new IllegalArgumentException("No focused processor");
         JsonValue value = processorSummary(processor);
+        if(!processor.runtimeVars.isEmpty() || !processor.runtimePrintBuffer.isEmpty() || !processor.linkedMemoryPreview.isEmpty()){
+            JsonValue rt = object();
+            put(rt, "counter", processor.runtimeCounter);
+            if(!processor.runtimePrintBuffer.isEmpty()) put(rt, "printBuffer", processor.runtimePrintBuffer);
+            if(!processor.runtimeVars.isEmpty()){
+                JsonValue vars = object();
+                for(Map.Entry<String, String> e : processor.runtimeVars.entrySet()) put(vars, e.getKey(), e.getValue());
+                put(rt, "vars", vars);
+            }
+            if(!processor.linkedMemoryPreview.isEmpty()){
+                JsonValue mem = object();
+                for(Map.Entry<String, String> e : processor.linkedMemoryPreview.entrySet()) put(mem, e.getKey(), e.getValue());
+                put(rt, "linkedMemory", mem);
+            }
+            put(value, "runtime", rt);
+        }
         int offset = Math.min(args.getInt("offset", 0), processor.code.length());
         int end = Math.min(processor.code.length(), offset + 3000);
         if(end < processor.code.length() && Character.isLowSurrogate(processor.code.charAt(end))) end--;
@@ -322,6 +379,7 @@ public final class BuiltinGameTools{
             put(result, key, values);
             put(result, "truncated", offset + values.size < count);
             if(offset + values.size < count) put(result, "nextOffset", offset + values.size);
+            if(offset >= count && count > 0) put(result, "offsetBeyondEnd", true);
             return result;
         }
     }

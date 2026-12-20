@@ -8,6 +8,8 @@ import mindustry.Vars;
 import mindustry.game.EventType.*;
 import mindustry.logic.LExecutor;
 import mindustry.logic.LogicDialog;
+import mindustry.gen.Icon;
+import mindustry.graphics.Pal;
 import mindustry.ui.Styles;
 import mindustry.ui.dialogs.BaseDialog;
 import mindustry.world.blocks.logic.LogicBlock.LogicBuild;
@@ -19,7 +21,11 @@ import mlogcopilot.mlog.*;
 import mlogcopilot.util.Hashing;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.HashSet;
+import java.util.Map;
 import static mlogcopilot.ui.Session.*;
 
 /** Owns the target and workflow, independently of both the workbench and HUD. */
@@ -27,6 +33,9 @@ public final class CopilotDialog{
     final AgentRunner runner = new AgentRunner();
     private final Workbench view = new Workbench(this);
     private final CopilotHud hud = new CopilotHud(this);
+    private final Map<Integer, List<Session>> sessionsByPos = new HashMap<>();
+    private final Map<Integer, Session> activeSessionByPos = new HashMap<>();
+    private int nextSessionIndex = 1;
     Session state = new Session();
     private LogicBuild processor;
     private LogicDialog editor;
@@ -52,7 +61,10 @@ public final class CopilotDialog{
         processor = null;
         editor = null;
         detached = privileged = false;
-        state = new Session();
+        sessionsByPos.clear();
+        activeSessionByPos.clear();
+        nextSessionIndex = 1;
+        state = createFreshSession("");
     }
 
     public void show(LogicBuild build){ select(build, null); }
@@ -119,28 +131,79 @@ public final class CopilotDialog{
                 return;
             }
             // Same processor whose code changed externally while no draft edits exist:
-            // refresh base/code in place without wiping prompt, report, or logs.
+            // refresh base/code in place without wiping prompt, report, or session history.
             state.base = state.code = latest;
             state.undo = null;
             state.diagnostic = "";
             reopen();
             return;
         }
-        if(state.running() || !state.base.equals(state.code)){
+        if(state.running()){
             confirm(tr("switch"), () -> load(build, logic));
-        }else load(build, logic);
+        }else{
+            load(build, logic);
+        }
+    }
+
+    private int currentTargetKey(){
+        return processor != null && processor.isValid() ? processor.pos() : -1;
+    }
+
+    private List<Session> sessionsForKey(int key){
+        List<Session> list = sessionsByPos.get(Integer.valueOf(key));
+        if(list == null){
+            list = new ArrayList<>();
+            sessionsByPos.put(Integer.valueOf(key), list);
+        }
+        return list;
+    }
+
+    List<Session> currentSessions(){
+        int key = currentTargetKey();
+        List<Session> list = sessionsForKey(key);
+        if(!list.contains(state)){
+            list.add(state);
+        }
+        activeSessionByPos.put(Integer.valueOf(key), state);
+        return list;
+    }
+
+    private Session createFreshSession(String initialCode){
+        Session s = new Session();
+        s.index = nextSessionIndex++;
+        s.code = s.base = initialCode == null ? "" : initialCode;
+        s.mode = s.code.trim().isEmpty() ? AgentTask.GENERATE : AgentTask.MODIFY_SELECTION;
+        return s;
     }
 
     private void load(LogicBuild build, LogicDialog logic){
-        cancelRequest();
+        if(state.running()) cancelRequest();
+        // Save outgoing target session so switching back preserves its conversation & draft.
+        int prevKey = currentTargetKey();
+        List<Session> prevList = sessionsForKey(prevKey);
+        if(!prevList.contains(state)) prevList.add(state);
+        activeSessionByPos.put(Integer.valueOf(prevKey), state);
+
         processor = build;
         editor = logic;
         detached = false;
         privileged = logic != null ? Boolean.TRUE.equals(field(logic, "privileged")) :
             build != null && build.block != null && build.block.privileged;
-        state = new Session();
-        state.code = state.base = readTarget();
-        state.mode = state.code.trim().isEmpty() ? AgentTask.GENERATE : AgentTask.MODIFY_SELECTION;
+
+        int nextKey = currentTargetKey();
+        Session restored = activeSessionByPos.get(Integer.valueOf(nextKey));
+        if(restored != null){
+            state = restored;
+            String latest = readTarget();
+            if(state.base.equals(state.code) && !state.base.equals(latest)){
+                state.base = state.code = latest;
+                state.diagnostic = "";
+            }
+        }else{
+            state = createFreshSession(readTarget());
+            sessionsForKey(nextKey).add(state);
+            activeSessionByPos.put(Integer.valueOf(nextKey), state);
+        }
         view.tab = 0;
         reopen();
     }
@@ -196,15 +259,19 @@ public final class CopilotDialog{
             s.begin();
             int epoch = s.epoch;
             LogicBuild focus = processor != null && processor.isValid() ? processor : null;
+            String ep = CopilotSettings.endpoint();
             AgentRequest request = AgentRequest.builder()
                 .task(s.mode).prompt(s.prompt).currentCode(s.code).privileged(privileged)
                 .snapshot(GameSnapshot.capture(focus)).provider(ProviderFactory.create())
-                .endpoint(CopilotSettings.endpoint()).apiKey(CopilotSettings.apiKey()).model(s.model)
-                .maxOutputTokens(CopilotSettings.maxOutputTokens()).temperature(CopilotSettings.temperature())
+                .endpoint(ep).apiKey(CopilotSettings.apiKey()).model(s.model)
+                .maxOutputTokens(CopilotSettings.maxOutputTokens())
+                .contextWindowTokens(CopilotSettings.detectedContextWindow(ep, s.model))
+                .temperature(CopilotSettings.temperature())
                 .thinkingEnabled(CopilotSettings.thinkingEnabled()).reasoningEffort(CopilotSettings.reasoningEffort())
                 .streaming(CopilotSettings.streaming()).limits(CopilotSettings.limits())
                 .enabledKnowledgePacks(CopilotSettings.enabledKnowledgePacks(SugarBridge.isAvailable()))
                 .preferLogicSugar(SugarBridge.isAvailable())
+                .session(s.agentSession)
                 .askPlayer(q -> Core.app.post(() -> {
                     if(current(s, epoch)) offer(q);
                     else q.dismiss("Session closed");
@@ -223,6 +290,105 @@ public final class CopilotDialog{
             s.stopped = System.nanoTime();
             error(ex.getMessage());
         }
+    }
+
+    void steer(String instruction){
+        Session s = state;
+        if(!s.running() || instruction == null || instruction.trim().isEmpty()) return;
+        if(s.handle.steer(instruction.trim())){
+            s.steerText = "";
+        }
+    }
+
+    void createNewSession(){
+        if(state.running()) return;
+        int key = currentTargetKey();
+        List<Session> list = sessionsForKey(key);
+        if(!list.contains(state)) list.add(state);
+        Session fresh = createFreshSession(readTarget());
+        list.add(0, fresh);
+        state = fresh;
+        activeSessionByPos.put(Integer.valueOf(key), state);
+        if(visible()) view.rebuild();
+    }
+
+    void switchSession(Session target){
+        if(state.running() || target == null || target == state) return;
+        int key = currentTargetKey();
+        state = target;
+        activeSessionByPos.put(Integer.valueOf(key), state);
+        String latest = readTarget();
+        if(state.base.equals(state.code) && !state.base.equals(latest)){
+            state.base = state.code = latest;
+            state.diagnostic = "";
+        }
+        if(visible()) view.rebuild();
+    }
+
+    void deleteSession(Session target){
+        if(state.running() || target == null) return;
+        int key = currentTargetKey();
+        List<Session> list = sessionsForKey(key);
+        if(list.size() <= 1){
+            resetSession();
+            return;
+        }
+        list.remove(target);
+        if(state == target){
+            state = list.get(0);
+            activeSessionByPos.put(Integer.valueOf(key), state);
+        }
+        if(visible()) view.rebuild();
+    }
+
+    void openSessionPicker(){
+        if(state.running()) return;
+        BaseDialog modal = new BaseDialog("@mlogcopilot.sessions.title");
+        modal.cont.pane(Styles.smallPane, list -> {
+            list.top().left();
+            list.defaults().growX().minWidth(0f).padBottom(6f);
+            list.button(tr("sessions.new"), Icon.add, Styles.logict, () -> {
+                modal.hide();
+                createNewSession();
+            }).height(46f).row();
+            for(Session item : new ArrayList<>(currentSessions())){
+                boolean active = item == state;
+                list.table(row -> {
+                    String meta = tr("sessions.turns").replace("{0}", String.valueOf(item.agentSession.turnCount()));
+                    String tok = item.tokenSummary();
+                    if(!tok.isEmpty()) meta += " · " + tok;
+                    String label = plain(item.displayTitle()) + "\n[gray]" + plain(meta) + "[]";
+                    arc.scene.ui.TextButton btn = row.button(label, Styles.flatTogglet, () -> {
+                        modal.hide();
+                        switchSession(item);
+                    }).checked(active).growX().minWidth(0f).minHeight(54f).left().get();
+                    btn.getLabel().setAlignment(arc.util.Align.left);
+                    btn.getLabel().setWrap(true);
+                    row.button(Icon.trash, Styles.cleari, () -> {
+                        modal.hide();
+                        deleteSession(item);
+                    }).size(44f).padLeft(4f);
+                }).growX().minWidth(0f).row();
+            }
+        }).grow().minSize(0f).maxWidth(480f).maxHeight(520f).get().setScrollingDisabled(true, false);
+        modal.buttons.button("@back", Styles.grayt, modal::hide).growX().maxWidth(180f).height(46f);
+        modal.addCloseListener();
+        modal.show();
+    }
+
+    void resetSession(){
+        Session s = state;
+        if(s.running()) return;
+        s.agentSession.reset();
+        s.firstPrompt = "";
+        s.activities.clear();
+        s.promptTokens = s.completionTokens = s.cachedTokens = 0;
+        s.plan = s.output = s.thinking = s.report = "";
+        s.phase = null;
+        s.status = tr("status.ready");
+        s.failed = false;
+        s.activityVersion++;
+        if(visible()) view.rebuild();
     }
 
     private boolean current(Session s, int epoch){
@@ -246,7 +412,7 @@ public final class CopilotDialog{
     }
 
     boolean check(){
-        MlogValidationResult result = new MlogValidator().validate(state.code, privileged, null,
+        MlogValidationResult result = new MlogValidator().validateInGame(state.code, privileged,
             processor == null || !processor.isValid() ? null : new HashSet<>(ProcessorSnapshot.from(processor).linkNames()));
         state.diagnostics(result);
         state.status = tr(result.hasErrors() ? "status.validation-failed" : "valid");
@@ -256,7 +422,7 @@ public final class CopilotDialog{
     private void confirm(String message, Runnable action){
         BaseDialog dialog = new BaseDialog("@confirm");
         dialog.cont.pane(Styles.smallPane, t -> t.add(message).wrap().growX().pad(8f))
-            .grow().minSize(0f).maxWidth(500f).maxHeight(160f).get().setScrollingDisabled(true, false);
+            .grow().minSize(0f).maxWidth(500f).maxHeight(180f).get().setScrollingDisabled(true, false);
         dialog.buttons.defaults().minWidth(0f).maxWidth(185f).growX().height(48f).pad(2f);
         dialog.buttons.button("@cancel", Styles.grayt, dialog::hide);
         dialog.buttons.button("@ok", Styles.flatBordert, () -> {
@@ -276,9 +442,24 @@ public final class CopilotDialog{
         if(!check()){ view.select(3); return; }
         Session s = state;
         String code = s.code, base = s.base;
-        confirm(tr("confirm") + "\n" + plain(target()), () -> {
+        String stats = diffStats(base, code);
+        String msg = tr("confirm") + "\n" + plain(target()) + (stats.isEmpty() ? "" : "\n" + stats);
+        confirm(msg, () -> {
             if(state == s && !s.running() && base.equals(s.base) && code.equals(s.code)) write(code, false);
         });
+    }
+
+    private static String diffStats(String base, String proposed){
+        String unified = DiffUtil.unified(base, proposed);
+        if(unified == null || unified.isEmpty()) return "";
+        int added = 0, removed = 0;
+        for(String line : unified.split("\n")){
+            if(line.startsWith("+++") || line.startsWith("---")) continue;
+            if(line.startsWith("+")) added++;
+            else if(line.startsWith("-")) removed++;
+        }
+        if(added == 0 && removed == 0) return "";
+        return tr("diff-summary").replace("{0}", "+" + added).replace("{1}", "-" + removed);
     }
 
     void undo(){
@@ -296,6 +477,7 @@ public final class CopilotDialog{
         }
         String previous = state.base;
         boolean pending = false;
+        boolean compiledSugar = false;
         if(editor != null && editor.isShown()){
             String payload = code;
             if(SugarBridge.containsSugar(code) && !isSugarEditor(editor)){
@@ -305,6 +487,7 @@ public final class CopilotDialog{
                     return;
                 }
                 payload = compiled.compiled;
+                compiledSugar = true;
             }
             try{
                 editor.canvas.load(payload);
@@ -330,11 +513,15 @@ public final class CopilotDialog{
                     return;
                 }
                 payload = compiled.compiled;
+                compiledSugar = true;
             }
             ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(previous), payload);
             if(!result.isSuccess()){ error(result.message); return; }
             pending = result.status == ApplyStatus.UNKNOWN;
             state.base = payload;
+        }
+        if(compiledSugar && !restoring){
+            state.sourceDraft = code;
         }
         state.code = state.base;
         state.undo = restoring || pending ? null : previous;

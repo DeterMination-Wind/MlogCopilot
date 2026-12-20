@@ -2,4 +2,3 @@
 	path = external/mindcode
 	url = https://github.com/cardillan/mindcode.git
 	branch = main
-	shallow = true

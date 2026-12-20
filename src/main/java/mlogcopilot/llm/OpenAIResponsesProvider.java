@@ -83,6 +83,7 @@ public final class OpenAIResponsesProvider implements LlmProvider{
         }
 
         private void result(JsonValue response, String fallback){
+            emitUsage(child(response, "usage"));
             String status = string(response, "status", fallback);
             if(!"completed".equals(status) && !"done".equals(status)){
                 String reason = string(child(response, "incomplete_details"), "reason", status);

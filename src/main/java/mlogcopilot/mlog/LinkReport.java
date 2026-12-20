@@ -30,32 +30,56 @@ public final class LinkReport{
         Set<String> visited = new HashSet<>();
         Set<String> dynamic = new HashSet<>();
         for(MlogLexer.Line line : source.lines){
-            if(line.tokens.size() > 1 && "getlink".equals(line.tokens.get(0))) dynamic.add(line.tokens.get(1));
+            if(!line.isInstruction() || line.tokens.size() < 2) continue;
+            String op = line.tokens.get(0);
+            if("getlink".equals(op) || "set".equals(op) || "ulocate".equals(op) || "uradar".equals(op) || "radar".equals(op)){
+                if("getlink".equals(op) || "set".equals(op)) dynamic.add(line.tokens.get(1));
+                else if("ulocate".equals(op) && line.tokens.size() >= 8) dynamic.add(line.tokens.get(7));
+                else if(("uradar".equals(op) || "radar".equals(op)) && line.tokens.size() >= 7) dynamic.add(line.tokens.get(6));
+            }
         }
         for(MlogLexer.Line line : source.lines){
             if(!line.isInstruction()) continue;
-            String kind = switch(line.tokens.get(0)){
-                case "printflush" -> "message";
-                case "drawflush" -> "display";
-                case "read", "write" -> "memory-or-processor";
-                case "getlink" -> "dynamic";
-                default -> "";
-            };
-            int pos = kind.equals("memory-or-processor") ? 2 : 1;
-            if(kind.isEmpty() || line.tokens.size() <= pos) continue;
+            String op = line.tokens.get(0);
+            String kind;
+            int pos;
+            if("printflush".equals(op)){
+                kind = "message"; pos = 1;
+            }else if("drawflush".equals(op)){
+                kind = "display"; pos = 1;
+            }else if("read".equals(op) || "write".equals(op)){
+                kind = "memory-or-processor"; pos = 2;
+            }else if("getlink".equals(op)){
+                kind = "dynamic"; pos = 1;
+            }else if("control".equals(op)){
+                kind = "building"; pos = 2;
+            }else if("sensor".equals(op)){
+                kind = "building"; pos = 2;
+            }else if("radar".equals(op)){
+                kind = "turret"; pos = 5;
+            }else{
+                continue;
+            }
+            if(line.tokens.size() <= pos) continue;
             String name = line.tokens.get(pos);
+            if(name.startsWith("@") || name.startsWith("\"")) continue;
+            // For generic building/turret operands, only report when it looks like a linked building name (e.g. vault1, duo2)
+            // and is not a locally assigned dynamic variable.
+            if(("building".equals(kind) || "turret".equals(kind)) && (dynamic.contains(name) || !name.matches("[a-zA-Z_][a-zA-Z0-9_-]*[0-9]"))) continue;
             if(!visited.add(kind + "/" + name)) continue;
             String type = links.get(name);
             String status = "unverified";
-            if(kind.equals("dynamic") || (type == null && dynamic.contains(name))){
+            if("dynamic".equals(kind) || (type == null && dynamic.contains(name))){
                 status = "runtime";
             }else if(type != null && !type.isEmpty()){
-                boolean matches = switch(kind){
-                    case "message" -> type.contains("message");
-                    case "display" -> type.contains("display");
-                    default -> type.contains("memory") || type.contains("processor") ||
-                        type.contains("cell") || type.contains("bank");
-                };
+                boolean matches;
+                if("message".equals(kind)) matches = type.contains("message");
+                else if("display".equals(kind)) matches = type.contains("display");
+                else if("memory-or-processor".equals(kind)){
+                    matches = type.contains("memory") || type.contains("processor") || type.contains("cell") || type.contains("bank");
+                }else{
+                    matches = true;
+                }
                 status = matches ? "declared" : "conflict";
             }
             uses.add(new Use(line, name, kind, status, type == null ? "" : type));
