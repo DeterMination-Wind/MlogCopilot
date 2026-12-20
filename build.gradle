@@ -3,7 +3,7 @@ plugins{
 }
 
 group = "mlogcopilot"
-version = "0.0.0"
+version = "0.1.0"
 
 sourceSets.main.java.srcDirs = ["src/main/java"]
 sourceSets.test.java.srcDirs = ["src/test/java"]

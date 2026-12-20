@@ -1,10 +1,10 @@
 {
   "displayName": "Mlog Copilot",
-  "name": "MlogCopilot-dev",
+  "name": "MlogCopilot",
   "author": "DeterMination-Wind",
   "main": "mlogcopilot.MlogCopilotMod",
   "description": "An in-game Mlog workbench with live agent progress, AskUser, MlogCli validation and confirmed edits.",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "minGameVersion": 159,
   "java": true,
   "hidden": false,
