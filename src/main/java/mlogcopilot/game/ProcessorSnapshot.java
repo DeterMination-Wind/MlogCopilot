@@ -67,7 +67,7 @@ public final class ProcessorSnapshot{
                 targetBlock = target.block == null ? "" : target.block.name;
                 targetTeam = target.team == null ? "" : target.team.name;
                 if(link.valid && target instanceof MemoryBlock.MemoryBuild && memoryPreview.size() < 4){
-                    memoryPreview.put(link.name, summarizeMemory(((MemoryBlock.MemoryBuild)target).memory));
+                    memoryPreview.put(link.name, summarizeMemoryBuild((MemoryBlock.MemoryBuild)target));
                 }
             }
             links.add(new LogicLinkSnapshot(link.valid ? validCount++ : -1, link.x, link.y, link.name, targetBlock, targetTeam, link.valid));
@@ -109,12 +109,58 @@ public final class ProcessorSnapshot{
         return String.valueOf(num);
     }
 
-    private static String summarizeMemory(double[] memory){
-        if(memory == null || memory.length == 0) return "len=0";
-        StringBuilder sb = new StringBuilder("len=").append(memory.length);
+    private static String summarizeMemoryBuild(MemoryBlock.MemoryBuild build){
+        if(build == null) return "len=0";
+        try{
+            // Mindustry v160.1+ split memory into private numberMemory + objectMemory
+            double[] nums = readDoubleArrayField(build, "numberMemory");
+            Object[] objs = readObjectArrayField(build, "objectMemory");
+            if(nums != null || objs != null){
+                return summarizeMemory(nums, objs);
+            }
+            // Mindustry v159.x exposed public double[] memory
+            double[] legacy = readDoubleArrayField(build, "memory");
+            if(legacy != null){
+                return summarizeMemory(legacy, null);
+            }
+        }catch(Throwable ignored){
+        }
+        return "len=0";
+    }
+
+    private static double[] readDoubleArrayField(Object target, String name){
+        try{
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            Object val = f.get(target);
+            return val instanceof double[] ? (double[])val : null;
+        }catch(Throwable ignored){
+            return null;
+        }
+    }
+
+    private static Object[] readObjectArrayField(Object target, String name){
+        try{
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            Object val = f.get(target);
+            return val instanceof Object[] ? (Object[])val : null;
+        }catch(Throwable ignored){
+            return null;
+        }
+    }
+
+    private static String summarizeMemory(double[] memory, Object[] objects){
+        int len = Math.max(memory == null ? 0 : memory.length, objects == null ? 0 : objects.length);
+        if(len == 0) return "len=0";
+        StringBuilder sb = new StringBuilder("len=").append(len);
         int shown = 0;
-        for(int i = 0; i < memory.length && shown < 24; i++){
-            if(memory[i] != 0.0){
+        for(int i = 0; i < len && shown < 24; i++){
+            Object obj = (objects != null && i < objects.length) ? objects[i] : null;
+            if(obj != null && !"java.lang.Object".equals(obj.getClass().getName())){
+                sb.append(shown == 0 ? " [" : ", ").append(i).append('=').append(TextUtil.limit(String.valueOf(obj), 32));
+                shown++;
+            }else if(memory != null && i < memory.length && memory[i] != 0.0){
                 sb.append(shown == 0 ? " [" : ", ").append(i).append('=').append(formatNum(memory[i]));
                 shown++;
             }
