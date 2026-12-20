@@ -37,6 +37,7 @@ public final class AgentSession{
     private int lastCompletionTokens;
     private int lastCachedTokens;
     private int contextWindow;
+    private int runGeneration;
 
     public static String newSessionId(){
         return "ses_" + UUID.randomUUID().toString().replace("-", "");
@@ -78,7 +79,16 @@ public final class AgentSession{
         if(window > 0) this.contextWindow = window;
     }
 
+    public synchronized int beginRun(){
+        return ++runGeneration;
+    }
+
     public synchronized void commit(String initialPrompt, String summary, List<LlmTurn> updatedHistory){
+        commitIfCurrent(runGeneration, initialPrompt, summary, updatedHistory);
+    }
+
+    public synchronized boolean commitIfCurrent(int generation, String initialPrompt, String summary, List<LlmTurn> updatedHistory){
+        if(generation != runGeneration) return false;
         if(this.initialUserPrompt.isEmpty() && initialPrompt != null && !initialPrompt.isEmpty()){
             this.initialUserPrompt = initialPrompt;
         }
@@ -88,6 +98,7 @@ public final class AgentSession{
             this.history.addAll(updatedHistory);
         }
         this.turnCount++;
+        return true;
     }
 
     public synchronized void addCheckpoint(String label, String code){
@@ -114,5 +125,6 @@ public final class AgentSession{
         lastCachedTokens = 0;
         contextWindow = 0;
         checkpoints.clear();
+        runGeneration++;
     }
 }

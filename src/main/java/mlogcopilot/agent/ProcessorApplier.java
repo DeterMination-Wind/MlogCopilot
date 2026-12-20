@@ -20,6 +20,7 @@ public final class ProcessorApplier{
 
     public static ApplyResult apply(LogicBuild build, String expectedHash, String code, Seq<LogicLink> requestedLinks){
         if(build == null) return new ApplyResult(ApplyStatus.FAILED, "No processor is selected", null);
+        if(!build.isValid()) return new ApplyResult(ApplyStatus.FAILED, "Selected processor is no longer valid", null);
         String current = build.code == null ? "" : build.code;
         if(expectedHash != null && expectedHash.length() > 0 && !expectedHash.equals(Hashing.sha256(current))){
             return new ApplyResult(ApplyStatus.STALE, "Processor code changed while the request was running", null);

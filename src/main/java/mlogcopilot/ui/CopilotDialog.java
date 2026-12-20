@@ -1,8 +1,11 @@
 package mlogcopilot.ui;
 
+import arc.ApplicationListener;
 import arc.Core;
 import arc.Events;
 import arc.graphics.Color;
+import arc.scene.ui.TextField;
+import arc.util.Align;
 import arc.util.Log;
 import mindustry.Vars;
 import mindustry.game.EventType.*;
@@ -41,20 +44,34 @@ public final class CopilotDialog{
     private LogicDialog editor;
     private boolean detached, privileged;
     private AskUserBridge bridge;
+    private String lastValidatedSource = "";
+    private String lastValidatedCompiled = "";
     PlayerQuestion question;
 
     public CopilotDialog(){
+        MlogValidator.registerMainThread();
         Events.run(Trigger.update, hud::update);
         Events.on(ResetEvent.class, e -> reset());
         Events.on(WorldLoadBeginEvent.class, e -> reset());
         Events.on(DisposeEvent.class, e -> {
+            autoSaveAllDirty();
+            CopilotSettings.flush();
             cancelRequest();
             closeMcp();
             runner.shutdown();
         });
+        if(Core.app != null){
+            Core.app.addListener(new ApplicationListener(){
+                @Override public void pause(){
+                    autoSaveAllDirty();
+                    CopilotSettings.flush();
+                }
+            });
+        }
     }
 
     private void reset(){
+        autoSaveAllDirty();
         cancelRequest();
         closeMcp();
         if(view.isShown()) view.hide();
@@ -92,7 +109,7 @@ public final class CopilotDialog{
     }
 
     static boolean isSugarEditor(LogicDialog logic){
-        return logic != null && logic.getClass().getName().indexOf("Sugar") >= 0;
+        return LogicEditorBridge.isLogicSugar(logic) || (logic != null && logic.getClass().getName().indexOf("Sugar") >= 0);
     }
 
     static boolean isSugarCodeMode(LogicDialog logic){
@@ -225,7 +242,9 @@ public final class CopilotDialog{
 
     String target(){
         if(detached) return tr("detached");
-        if(processor != null) return processor.block.localizedName + "  " + processor.tileX() + ", " + processor.tileY();
+        if(processor != null && processor.isValid() && processor.block != null){
+            return processor.block.localizedName + "  " + processor.tileX() + ", " + processor.tileY();
+        }
         return tr(editor == null ? "scratch" : "editor");
     }
 
@@ -289,6 +308,7 @@ public final class CopilotDialog{
             }), result -> Core.app.post(() -> {
                 if(!current(s, epoch)) return;
                 s.finish(result);
+                autoSaveSession(s);
                 s.notice = !visible();
                 view.select(result.validation == null ? 0 : result.success ? 2 : 3);
             }));
@@ -385,6 +405,7 @@ public final class CopilotDialog{
                     }).checked(active).growX().minWidth(0f).minHeight(54f).left().get();
                     btn.getLabel().setAlignment(arc.util.Align.left);
                     btn.getLabel().setWrap(true);
+                    btn.getLabelCell().growX().minWidth(0f).left();
                     row.button(Icon.trash, Styles.cleari, () -> {
                         modal.hide();
                         confirm(tr("sessions.delete-confirm"), () -> deleteSession(item));
@@ -436,6 +457,7 @@ public final class CopilotDialog{
         state.handle.cancel();
         if(question != null && !question.external) question.dismiss("Cancelled");
         state.finish(AgentResult.cancelled());
+        autoSaveSession(state);
         state.notice = false;
         if(visible()) view.rebuild();
     }
@@ -447,8 +469,11 @@ public final class CopilotDialog{
     }
 
     boolean check(){
-        MlogValidationResult result = new MlogValidator().validateInGame(state.code, privileged,
+        // Runs directly on the Arc/GL UI thread — never call validateInGame() here or it self-deadlocks.
+        MlogValidationResult result = new MlogValidator().validate(state.code, privileged, null,
             processor == null || !processor.isValid() ? null : new HashSet<>(ProcessorSnapshot.from(processor).linkNames()));
+        lastValidatedSource = state.code == null ? "" : state.code;
+        lastValidatedCompiled = result.compiledCode == null ? lastValidatedSource : result.compiledCode;
         state.diagnostics(result);
         state.status = tr(result.hasErrors() ? "status.validation-failed" : "valid");
         return !result.hasErrors();
@@ -456,11 +481,14 @@ public final class CopilotDialog{
 
     private void confirm(String message, Runnable action){
         BaseDialog dialog = new BaseDialog("@confirm");
+        final boolean[] fired = {false};
         dialog.cont.pane(Styles.smallPane, t -> t.add(message).wrap().growX().pad(8f))
             .grow().minSize(0f).maxWidth(500f).maxHeight(180f).get().setScrollingDisabled(true, false);
         dialog.buttons.defaults().minWidth(0f).maxWidth(185f).growX().height(48f).pad(2f);
         dialog.buttons.button("@cancel", Styles.grayt, dialog::hide);
         dialog.buttons.button("@ok", Styles.flatBordert, () -> {
+            if(fired[0]) return;
+            fired[0] = true;
             dialog.hide();
             action.run();
         }).name("mlogcopilot-confirm");
@@ -477,15 +505,14 @@ public final class CopilotDialog{
         if(!check()){ view.select(3); return; }
         Session s = state;
         String code = s.code, base = s.base;
-        String stats = diffStats(base, code);
+        String stats = diffStats(view.cachedUnifiedDiff(base, code));
         String msg = tr("confirm") + "\n" + plain(target()) + (stats.isEmpty() ? "" : "\n" + stats);
         confirm(msg, () -> {
             if(state == s && !s.running() && base.equals(s.base) && code.equals(s.code)) write(code, false);
         });
     }
 
-    private static String diffStats(String base, String proposed){
-        String unified = DiffUtil.unified(base, proposed);
+    private static String diffStats(String unified){
         if(unified == null || unified.isEmpty()) return "";
         int added = 0, removed = 0;
         for(String line : unified.split("\n")){
@@ -501,12 +528,35 @@ public final class CopilotDialog{
         if(!state.running() && state.undo != null) write(state.undo, true);
     }
 
+    private static boolean sameCode(String a, String b){
+        return normalizeCode(a).equals(normalizeCode(b));
+    }
+
+    private static String normalizeCode(String value){
+        if(value == null || value.isEmpty()) return "";
+        String normalized = value.replace("\r\n", "\n").replace('\r', '\n');
+        if(normalized.endsWith("\n")) normalized = normalized.substring(0, normalized.length() - 1);
+        return normalized;
+    }
+
+    private String compileSugarPayload(String code){
+        if(code != null && code.equals(lastValidatedSource) && lastValidatedCompiled != null && !lastValidatedCompiled.isEmpty()){
+            return lastValidatedCompiled;
+        }
+        SugarBridge.CompileResult compiled = SugarBridge.compile(code);
+        if(!compiled.ok){
+            error(compiled.error);
+            return null;
+        }
+        return compiled.compiled;
+    }
+
     private void write(String code, boolean restoring){
         if(editor != null && editor.isShown() && isSugarCodeMode(editor)){
             error(tr("sugar-code-mode"));
             return;
         }
-        if(!writable() || !readTarget().equals(state.base)){
+        if(!writable() || !sameCode(readTarget(), state.base)){
             error(tr("stale"));
             return;
         }
@@ -516,12 +566,8 @@ public final class CopilotDialog{
         if(editor != null && editor.isShown()){
             String payload = code;
             if(SugarBridge.containsSugar(code) && !isSugarEditor(editor)){
-                SugarBridge.CompileResult compiled = SugarBridge.compile(code);
-                if(!compiled.ok){
-                    error(compiled.error);
-                    return;
-                }
-                payload = compiled.compiled;
+                payload = compileSugarPayload(code);
+                if(payload == null) return;
                 compiledSugar = true;
             }
             try{
@@ -542,27 +588,172 @@ public final class CopilotDialog{
         }else{
             String payload = code;
             if(SugarBridge.containsSugar(code)){
-                SugarBridge.CompileResult compiled = SugarBridge.compile(code);
-                if(!compiled.ok){
-                    error(compiled.error);
-                    return;
-                }
-                payload = compiled.compiled;
+                payload = compileSugarPayload(code);
+                if(payload == null) return;
                 compiledSugar = true;
             }
-            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(previous), payload);
+            String liveCurrent = processor == null || processor.code == null ? previous : processor.code;
+            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(liveCurrent), payload);
             if(!result.isSuccess()){ error(result.message); return; }
             pending = result.status == ApplyStatus.UNKNOWN;
-            state.base = payload;
+            if(!pending){
+                state.base = payload;
+            }
         }
         if(compiledSugar && !restoring){
             state.sourceDraft = code;
         }
-        state.code = state.base;
-        state.undo = restoring || pending ? null : previous;
+        if(!pending){
+            state.code = state.base;
+        }
+        state.undo = restoring ? null : previous;
         state.failed = false;
         state.diagnostic = "";
         state.status = tr(pending ? "pending" : restoring ? (editor != null && editor.isShown() ? "status.editor-restored" : "status.restored") : editor != null && editor.isShown() ? "status.editor-applied" : "applied");
+        view.select(1);
+    }
+
+    private void autoSaveSession(Session s){
+        if(s == null || s.code == null || s.code.trim().isEmpty()) return;
+        if(s.code.equals(s.base) && !s.agentSession.hasHistory()) return;
+        DraftStore.saveRecovery(target(), s.prompt, s.code);
+    }
+
+    private void autoSaveAllDirty(){
+        if(state != null && state.code != null && !state.code.trim().isEmpty() && !state.code.equals(state.base)){
+            DraftStore.saveRecovery(target(), state.prompt, state.code);
+            return;
+        }
+        for(List<Session> list : sessionsByPos.values()){
+            for(Session s : list){
+                if(s != null && s.code != null && !s.code.trim().isEmpty() && !s.code.equals(s.base)){
+                    DraftStore.saveRecovery(target(), s.prompt, s.code);
+                    return;
+                }
+            }
+        }
+    }
+
+    void openDraftManager(){
+        if(state.running()) return;
+        BaseDialog dialog = new BaseDialog(tr("drafts-title"));
+        float dialogWidth = Math.min(560f, Math.max(260f, Workbench.width() - 32f));
+        dialog.cont.pane(Styles.smallPane, root -> {
+            root.top().left().margin(8f);
+            root.defaults().growX().minWidth(0f).left();
+
+            root.add(tr("save-current")).color(Pal.accent).padBottom(4f).row();
+            TextField nameField = new TextField(DraftStore.defaultDraftName(target()));
+            nameField.setMaxLength(80);
+            root.table(saveRow -> {
+                saveRow.add(nameField).growX().minWidth(0f).height(42f).padRight(6f);
+                saveRow.button(tr("save-btn"), Icon.save, Styles.logict, () -> {
+                    String saved = DraftStore.saveDraft(nameField.getText(), state.code);
+                    if(saved.startsWith("ERR:")){
+                        Vars.ui.showInfo(plain(saved.substring(4)));
+                    }else{
+                        state.status = tr("draft-saved").replace("{0}", saved);
+                        dialog.hide();
+                        openDraftManager();
+                    }
+                }).disabled(b -> state.code == null || state.code.trim().isEmpty()).height(42f).padLeft(2f);
+            }).growX().padBottom(10f).row();
+
+            DraftStore.RecoverySnapshot recovery = DraftStore.loadRecovery();
+            if(recovery != null){
+                root.add(tr("recovery-section")).color(Pal.accent).padBottom(4f).row();
+                root.table(Styles.black6, card -> {
+                    card.margin(8f);
+                    String meta = DraftStore.formatTimestamp(recovery.savedAtMillis)
+                        + (recovery.target.isEmpty() ? "" : "  " + recovery.target);
+                    card.add(plain(meta)).color(Color.lightGray).wrap().growX().minWidth(0f).left().row();
+                    if(!recovery.prompt.isEmpty()){
+                        card.add(plain(mlogcopilot.util.TextUtil.limit(recovery.prompt, 80)))
+                            .color(Color.white).wrap().growX().minWidth(0f).left().padTop(2f).row();
+                    }
+                    card.table(btns -> {
+                        btns.button(tr("load-btn"), Styles.flatBordert, () -> {
+                            loadCodeIntoDraft(recovery.code, tr("draft-recovered"));
+                            dialog.hide();
+                        }).height(36f).growX().padRight(4f);
+                        btns.button("@copy", Styles.cleart, () -> {
+                            Core.app.setClipboardText(Workbench.cleanCodeForClipboard(recovery.code));
+                            state.status = tr("copied");
+                        }).height(36f).padRight(4f);
+                        btns.button(Icon.trash, Styles.cleari, () -> {
+                            DraftStore.clearRecovery();
+                            dialog.hide();
+                            openDraftManager();
+                        }).size(36f);
+                    }).growX().padTop(6f);
+                }).growX().padBottom(10f).row();
+            }
+
+            List<AgentSession.Checkpoint> checkpoints = state.agentSession.checkpoints();
+            if(!checkpoints.isEmpty()){
+                root.add(tr("checkpoints-section")).color(Pal.accent).padBottom(4f).row();
+                for(int i = checkpoints.size() - 1; i >= 0; i--){
+                    AgentSession.Checkpoint cp = checkpoints.get(i);
+                    root.table(Styles.black6, row -> {
+                        row.margin(6f);
+                        String title = (cp.label.isEmpty() ? "Checkpoint" : cp.label)
+                            + "  [gray]" + DraftStore.formatTimestamp(cp.createdAtMillis) + "[]";
+                        row.add(title).wrap().growX().minWidth(0f).left().padRight(6f);
+                        row.button(tr("load-btn"), Styles.flatBordert, () -> {
+                            loadCodeIntoDraft(cp.code, tr("draft-loaded").replace("{0}", cp.label));
+                            dialog.hide();
+                        }).height(34f).padRight(4f);
+                        row.button(Icon.copy, Styles.cleari, () -> {
+                            Core.app.setClipboardText(Workbench.cleanCodeForClipboard(cp.code));
+                            state.status = tr("copied");
+                        }).size(34f);
+                    }).growX().padBottom(4f).row();
+                }
+                root.add("").height(6f).row();
+            }
+
+            root.add(tr("saved-section")).color(Pal.accent).padBottom(4f).row();
+            List<DraftStore.SavedDraft> savedDrafts = DraftStore.listSaved();
+            if(savedDrafts.isEmpty()){
+                root.add(tr("saved-empty")).color(Color.lightGray).wrap().growX().minWidth(0f).left().padBottom(6f).row();
+            }else{
+                for(DraftStore.SavedDraft item : savedDrafts){
+                    root.table(Styles.black6, row -> {
+                        row.margin(6f);
+                        row.table(info -> {
+                            info.left();
+                            info.add(plain(item.fileName)).wrap().growX().minWidth(0f).left().labelAlign(Align.left).row();
+                            info.add("[gray]" + item.lineCount + " L  " + DraftStore.formatTimestamp(item.lastModified) + "[]")
+                                .left().row();
+                        }).growX().minWidth(0f).padRight(6f);
+                        row.button(tr("load-btn"), Styles.flatBordert, () -> {
+                            loadCodeIntoDraft(item.code, tr("draft-loaded").replace("{0}", item.fileName));
+                            dialog.hide();
+                        }).height(34f).padRight(4f);
+                        row.button(Icon.copy, Styles.cleari, () -> {
+                            Core.app.setClipboardText(Workbench.cleanCodeForClipboard(item.code));
+                            state.status = tr("copied");
+                        }).size(34f).padRight(2f);
+                        row.button(Icon.trash, Styles.cleari, () -> {
+                            DraftStore.deleteSaved(item.fileName);
+                            dialog.hide();
+                            openDraftManager();
+                        }).size(34f);
+                    }).growX().padBottom(4f).row();
+                }
+            }
+        }).width(dialogWidth).maxHeight(Math.max(200f, Workbench.height() - 160f)).grow().get().setScrollingDisabled(true, false);
+        dialog.buttons.button("@close", Styles.grayt, dialog::hide).size(160f, 46f);
+        dialog.addCloseListener();
+        dialog.show();
+    }
+
+    private void loadCodeIntoDraft(String code, String statusText){
+        if(code == null) return;
+        state.code = code;
+        state.diagnostic = "";
+        state.failed = false;
+        state.status = statusText;
         view.select(1);
     }
 

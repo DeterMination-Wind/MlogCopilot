@@ -5,6 +5,7 @@ import arc.Events;
 import arc.util.Log;
 import mindustry.game.EventType.ClientLoadEvent;
 import mindustry.mod.Mod;
+import mlogcopilot.mlog.MlogValidator;
 import mlogcopilot.ui.CopilotDialog;
 import mlogcopilot.ui.LogicEditorBridge;
 import mlogcopilot.ui.MlogCopilotSettings;
@@ -20,6 +21,7 @@ public final class MlogCopilotMod extends Mod{
 
     private static void initClient(){
         if(dialog != null) return;
+        MlogValidator.registerMainThread();
         MlogCopilotSettings.install();
         dialog = new CopilotDialog();
         new ProcessorButtonBridge(dialog).install();

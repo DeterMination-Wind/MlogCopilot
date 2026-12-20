@@ -100,6 +100,7 @@ public final class AgentRunner{
         final AgentEventListener events;
         final AtomicBoolean cancelled;
         final AgentHandle handle;
+        final int sessionGeneration;
         final List<LlmTurn> history = new ArrayList<>();
         final Map<String, String> readOnlyCallCache = new HashMap<>();
         final DraftBuffer draftBuffer;
@@ -122,6 +123,7 @@ public final class AgentRunner{
             this.events = events;
             this.cancelled = cancelled;
             this.handle = handle;
+            this.sessionGeneration = request != null && request.session != null ? request.session.beginRun() : 0;
             ModelLimits.ProbeResult runtimeLimits = resolveRuntimeLimits(request);
             this.contextWindow = ModelLimits.resolveContextWindow(runtimeLimits.contextLength, request.model);
             this.effectiveMaxOutput = request.maxOutputTokens > 0 ? request.maxOutputTokens : runtimeLimits.maxOutputTokens;
@@ -388,7 +390,7 @@ public final class AgentRunner{
                 nextHistory.add(new LlmTurn(bounded,
                     Collections.<LlmEvent>emptyList(), Collections.<String>emptyList()));
             }
-            request.session.commit(initialUserPrompt, compactedSummary, nextHistory);
+            request.session.commitIfCurrent(sessionGeneration, initialUserPrompt, compactedSummary, nextHistory);
         }
 
         private AgentResult invalid(String code, MlogValidationResult validation){
@@ -700,6 +702,7 @@ public final class AgentRunner{
         if(request.task != AgentTask.ANALYZE_BUG){
             out.append("For iterative edits prefer set_draft / edit_draft / validate_draft and simulate_mlog to verify behavior before finalizing. ");
         }
+        out.append("Formatting hygiene: NEVER output blank lines inside Mlog/LogicSugar code, and NEVER use raw numeric line numbers in jump targets — always use named labels (e.g. loop:) or LogicSugar structured blocks so pasted/edited code never breaks. ");
         if(request.preferLogicSugar){
             out.append("LogicSugar mod is active: STRONGLY PREFER LogicSugar encapsulated blocks (especially unitbind, unitnext, unitfor, unitfree, unitpool, unitpoolop, flaglayout for unit control, plus ifbegin/elif/else/forbegin/whilebegin/switchbegin/blockend, funcdef/funccall/return, printfmt, const, array/matrix/record) over hand-rolled ubind loops and raw jump spaghetti. Always pass 0 for destIndex, close blocks with blockend, and use vanilla set/op/sensor for standalone assignments (do not emit bare x = y lines or content literals in const). Consult read_knowledge_entry(pack='logicsugar-blocks', entry='unit-control-blocks' or 'structured-control-flow') for exact syntax. ");
         }

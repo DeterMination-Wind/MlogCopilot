@@ -28,6 +28,10 @@ import static mlogcopilot.ui.Session.*;
 final class Workbench extends BaseDialog{
     private static final int THINKING_CHUNK_SIZE = 420;
     private static final long THINKING_SYNC_INTERVAL_MS = 180L;
+    private static final int DIFF_LINES_PER_CHUNK = 32;
+    private static final int MAX_RENDERED_DIFF_LINES = 600;
+    private static final int DIAG_LINES_PER_CHUNK = 24;
+    private static final int MAX_RENDERED_DIAG_LINES = 300;
 
     private static final class CardSlot{
         final Table wrapper;
@@ -67,13 +71,17 @@ final class Workbench extends BaseDialog{
         add(frame).grow().minSize(0f);
         addCloseListener();
         keyDown(KeyCode.enter, () -> {
-            if(Core.input.ctrl() && Core.scene.getDialog() == this && !owner.state.running()
+            if(Core.input.ctrl() && isShown() && CopilotHud.topmostVisibleDialog() == this && !owner.state.running()
                 && (Core.scene.getKeyboardFocus() == composer || !(Core.scene.getKeyboardFocus() instanceof TextArea))){
                 owner.start();
             }
         });
         update(() -> {
-            if(isShown() && !Core.input.isShowingTextInput() && (layout != layout(width(), height()) || column != columnWidth(width()))) rebuild();
+            if(isShown() && !Core.input.isShowingTextInput()
+                && !(Core.scene.getKeyboardFocus() instanceof TextField)
+                && (layout != layout(width(), height()) || column != columnWidth(width()))){
+                rebuild();
+            }
         });
     }
 
@@ -91,7 +99,31 @@ final class Workbench extends BaseDialog{
 
     static String clipboardPayload(int page, String code, String diagnostic){
         if(page == 3 && diagnostic != null && !diagnostic.isEmpty()) return diagnostic;
-        return code == null ? "" : code.replace("\r\n", "\n").replace('\r', '\n');
+        return cleanCodeForClipboard(code);
+    }
+
+    static String cleanCodeForClipboard(String code){
+        if(code == null || code.isEmpty()) return "";
+        String normalized = code.replace("\r\n", "\n").replace('\r', '\n');
+        StringBuilder out = new StringBuilder(normalized.length());
+        String[] lines = normalized.split("\n", -1);
+        for(String line : lines){
+            if(line.trim().isEmpty()) continue;
+            if(out.length() > 0) out.append('\n');
+            out.append(line);
+        }
+        return out.toString();
+    }
+
+    String cachedUnifiedDiff(String base, String code){
+        String safeBase = base == null ? "" : base;
+        String safeCode = code == null ? "" : code;
+        if(!safeBase.equals(cachedDiffBase) || !safeCode.equals(cachedDiffCode)){
+            diff = safeBase.equals(safeCode) ? tr("no-changes") : DiffUtil.unified(safeBase, safeCode);
+            cachedDiffBase = safeBase;
+            cachedDiffCode = safeCode;
+        }
+        return diff;
     }
 
     void select(int index){
@@ -592,17 +624,17 @@ final class Workbench extends BaseDialog{
             t.add(code).padTop(6f).minSize(0f).grow().row();
         }else{
             if(page == 2){
-                if(!s.base.equals(cachedDiffBase) || !s.code.equals(cachedDiffCode)){
-                    diff = s.base.equals(s.code) ? tr("no-changes") : DiffUtil.unified(s.base, s.code);
-                    cachedDiffBase = s.base;
-                    cachedDiffCode = s.code;
-                }
+                cachedUnifiedDiff(s.base, s.code);
             }
             if(page == 3 && s.diagnostic.isEmpty() && !s.code.trim().isEmpty()) owner.check();
-            String text = page == 2 ? colored(diff) : plain(s.diagnostic.isEmpty() ? tr("no-diagnostics") : s.diagnostic);
             t.pane(Styles.smallPane, details -> {
                 details.top().left().margin(7f);
-                details.add(text).wrap().growX().left().top().labelAlign(Align.left);
+                if(page == 2){
+                    renderChunkedDiff(details, diff);
+                }else{
+                    String diag = s.diagnostic.isEmpty() ? tr("no-diagnostics") : s.diagnostic;
+                    renderChunkedPlain(details, diag, DIAG_LINES_PER_CHUNK, MAX_RENDERED_DIAG_LINES);
+                }
             }).grow().minSize(0f).padTop(6f).get().setScrollingDisabled(true, false);
             t.row();
         }
@@ -613,6 +645,8 @@ final class Workbench extends BaseDialog{
                 Core.app.setClipboardText(clipboardPayload(page, s.code, s.diagnostic));
                 s.status = tr("copied");
             }).size(size).tooltip("@copy");
+            actions.button(Icon.save, Styles.cleari, owner::openDraftManager)
+                .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.save-drafts");
             actions.button(Icon.refresh, Styles.cleari, owner::restore)
                 .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.reload");
             actions.button(Icon.undo, Styles.cleari, owner::undo)
@@ -632,15 +666,54 @@ final class Workbench extends BaseDialog{
         return field;
     }
 
-    private static String colored(String diff){
-        StringBuilder result = new StringBuilder();
-        for(String line : TextUtil.limit(diff, 38000).split("\n")){
-            boolean add = line.startsWith("+"), remove = line.startsWith("-");
-            if(add || remove) result.append(add ? "[#87e4af]" : "[#ff928b]");
-            result.append(plain(line));
-            if(add || remove) result.append("[]");
-            result.append('\n');
+    private static void renderChunkedDiff(Table details, String rawDiff){
+        if(rawDiff == null || rawDiff.isEmpty()){
+            details.add(tr("no-changes")).wrap().growX().minWidth(0f).left().labelAlign(Align.left).row();
+            return;
         }
-        return result.toString();
+        String[] lines = rawDiff.split("\n", -1);
+        int limit = Math.min(lines.length, MAX_RENDERED_DIFF_LINES);
+        for(int start = 0; start < limit; start += DIFF_LINES_PER_CHUNK){
+            int end = Math.min(limit, start + DIFF_LINES_PER_CHUNK);
+            StringBuilder chunk = new StringBuilder();
+            for(int i = start; i < end; i++){
+                String line = lines[i];
+                boolean add = line.startsWith("+"), remove = line.startsWith("-");
+                if(add || remove) chunk.append(add ? "[#87e4af]" : "[#ff928b]");
+                chunk.append(plain(line));
+                if(add || remove) chunk.append("[]");
+                if(i + 1 < end) chunk.append('\n');
+            }
+            Label label = details.add(chunk.toString()).wrap().growX().minWidth(0f).left().top().labelAlign(Align.left).get();
+            label.setAlignment(Align.left);
+            details.row();
+        }
+        if(lines.length > MAX_RENDERED_DIFF_LINES){
+            int omitted = lines.length - MAX_RENDERED_DIFF_LINES;
+            details.add("[gray]" + tr("diff-truncated").replace("{0}", String.valueOf(omitted)) + "[]")
+                .wrap().growX().minWidth(0f).left().padTop(4f).row();
+        }
+    }
+
+    private static void renderChunkedPlain(Table details, String rawText, int chunkLines, int maxLines){
+        String text = rawText == null ? "" : rawText.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = text.split("\n", -1);
+        int limit = Math.min(lines.length, maxLines);
+        for(int start = 0; start < limit; start += chunkLines){
+            int end = Math.min(limit, start + chunkLines);
+            StringBuilder chunk = new StringBuilder();
+            for(int i = start; i < end; i++){
+                chunk.append(plain(lines[i]));
+                if(i + 1 < end) chunk.append('\n');
+            }
+            Label label = details.add(chunk.toString()).wrap().growX().minWidth(0f).left().top().labelAlign(Align.left).get();
+            label.setAlignment(Align.left);
+            details.row();
+        }
+        if(lines.length > maxLines){
+            int omitted = lines.length - maxLines;
+            details.add("[gray]" + tr("diff-truncated").replace("{0}", String.valueOf(omitted)) + "[]")
+                .wrap().growX().minWidth(0f).left().padTop(4f).row();
+        }
     }
 }

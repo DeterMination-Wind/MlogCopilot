@@ -75,7 +75,7 @@ public final class ProcessorButtonBridge{
     }
 
     private void addFallbackButton(){
-        if(Vars.ui == null || Vars.ui.hudGroup == null) return;
+        if(Vars.ui == null || Vars.ui.hudGroup == null || Vars.ui.hudGroup.find("mlogcopilot-fallback") != null) return;
         Table hud = new Table();
         hud.name = "mlogcopilot-fallback";
         hud.setFillParent(true);

@@ -95,6 +95,15 @@ public final class CopilotSettings{
         Core.settings.put(KEY_MODEL, model == null ? "" : model);
         setRememberKey(remember, sessionApiKey);
         saveLimits(maxTools, maxRepairs);
+        flush();
+    }
+
+    public static void flush(){
+        if(Core.settings == null) return;
+        try{
+            Core.settings.forceSave();
+        }catch(Throwable ignored){
+        }
     }
 
     public static void selectPlatform(String id){
@@ -251,6 +260,7 @@ public final class CopilotSettings{
         Core.settings.put(KEY_STREAMING, streaming);
         Core.settings.put(KEY_TIMEOUT, clamp(timeout, 10, 600));
         Core.settings.put(KEY_PROVIDER, "responses".equals(protocol) ? "responses" : "compatible");
+        flush();
     }
 
     public static Set<String> enabledKnowledgePacks(boolean sugarAvailable){

@@ -33,7 +33,9 @@ public final class AskUserBridge implements AutoCloseable{
 
     private void listen(){
         while(!server.isClosed()){
-            try(Socket socket = server.accept()){
+            Socket socket = null;
+            try{
+                socket = server.accept();
                 if(server.isClosed()) break;
                 socket.setSoTimeout(2500);
                 InputStream input = socket.getInputStream();
@@ -67,6 +69,9 @@ public final class AskUserBridge implements AutoCloseable{
             }catch(IOException | RuntimeException ignored){
                 // Malformed input, disconnected clients and server.close() end only this exchange.
             }finally{
+                if(socket != null){
+                    try{ socket.close(); }catch(IOException ignored){}
+                }
                 PlayerQuestion pending = current;
                 if(pending != null) pending.dismiss("Disconnected");
                 current = null;

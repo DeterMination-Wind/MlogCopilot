@@ -29,11 +29,22 @@ public final class MlogValidator{
     private static final int PRINT_BUFFER_LIMIT = 400;
     private static final int DRAW_BUFFER_LIMIT = 256;
     private static final Charset UTF_8 = Charset.forName("UTF-8");
+    private static volatile Thread mainThread;
+
+    /** Captures the Arc/GL main thread so validateInGame never self-deadlocks if called on it. */
+    public static void registerMainThread(){
+        mainThread = Thread.currentThread();
+    }
+
+    public static boolean isMainThread(){
+        Thread main = mainThread;
+        return main != null && Thread.currentThread() == main;
+    }
 
     /** Worker thread entry point. Mindustry's LParser uses shared token and jump buffers. */
     public MlogValidationResult validateInGame(String code, boolean privileged, Set<String> linkNames){
         if(Thread.currentThread().isInterrupted()) throw new CancellationException();
-        if(Core.app == null) return validate(code, privileged, null, linkNames);
+        if(Core.app == null || isMainThread()) return validate(code, privileged, null, linkNames);
         FutureTask<MlogValidationResult> task = new FutureTask<>(() -> validate(code, privileged, null, linkNames));
         Core.app.post(task);
         try{
@@ -169,9 +180,9 @@ public final class MlogValidator{
                     : "[compiled LogicSugar] " + d.message;
                 tagged.add(new MlogDiagnostic(d.severity, 0, 1, msg));
             }
-            return new MlogValidationResult(originalCode, used, tagged);
+            return new MlogValidationResult(originalCode, compiledCode, used, tagged);
         }
-        return new MlogValidationResult(originalCode, used, diagnostics);
+        return new MlogValidationResult(originalCode, compiledCode, used, diagnostics);
     }
 
     private static String snippetAround(String[] lines, int oneBasedLine){

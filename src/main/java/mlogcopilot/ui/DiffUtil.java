@@ -1,7 +1,9 @@
 package mlogcopilot.ui;
 
-/** Line-aligned diff. Bound the matrix even for pathological pasted input. */
+/** Line-aligned diff. Bound the matrix to stay smooth on mobile heap budgets. */
 public final class DiffUtil{
+    private static final long MAX_DP_CELLS = 250_000L;
+
     private DiffUtil(){}
 
     public static String unified(String before, String after){
@@ -13,7 +15,7 @@ public final class DiffUtil{
         }
         while(n > start && m > start && a[n-1].equals(b[m-1])){ n--; m--; }
         int count = n - start, width = m - start + 1;
-        int[] match = count > 0 && width > 1 && (count + 1L) * width <= 1_500_000 ? new int[(count + 1) * width] : null;
+        int[] match = count > 0 && width > 1 && (count + 1L) * width <= MAX_DP_CELLS ? new int[(count + 1) * width] : null;
         if(match != null){
             for(int i = n - 1; i >= start; i--){
                 for(int j = m - 1; j >= start; j--){

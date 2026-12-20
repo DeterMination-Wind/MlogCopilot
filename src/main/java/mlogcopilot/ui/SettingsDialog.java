@@ -392,6 +392,7 @@ public final class SettingsDialog{
             && ep.equals(pendingDetectedEndpoint) && mdl.equalsIgnoreCase(pendingDetectedModel)){
             CopilotSettings.saveDetectedContextWindow(ep, mdl, pendingDetectedContextWindow);
         }
+        CopilotSettings.flush();
         dialog.hide();
     }
 

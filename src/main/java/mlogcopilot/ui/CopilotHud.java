@@ -2,12 +2,16 @@ package mlogcopilot.ui;
 
 import arc.Core;
 import arc.graphics.Color;
+import arc.input.KeyCode;
 import arc.scene.Element;
 import arc.scene.Group;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import arc.scene.event.Touchable;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
+import arc.struct.SnapshotSeq;
 import mindustry.Vars;
 import mindustry.gen.Icon;
 import mindustry.graphics.Pal;
@@ -42,6 +46,29 @@ final class CopilotHud{
         return modal == null || modal == Vars.ui.logic || modal instanceof Workbench || isSugarMobileEditor(modal);
     }
 
+    /**
+     * Walks scene root children in reverse z-order to find the topmost visible Dialog.
+     * Avoids Core.scene.getDialog(), which returns null as soon as a TextField or ScrollPane
+     * inside the dialog takes keyboard/scroll focus.
+     */
+    static Dialog topmostVisibleDialog(){
+        if(Core.scene == null || Core.scene.root == null) return null;
+        SnapshotSeq<Element> children = Core.scene.root.getChildren();
+        for(int i = children.size - 1; i >= 0; i--){
+            Element child = children.get(i);
+            if(child instanceof Dialog && child.visible && ((Dialog)child).isShown()){
+                return (Dialog)child;
+            }
+        }
+        return Core.scene.getDialog();
+    }
+
+    private boolean isInputFocused(){
+        if(Core.input != null && Core.input.isShowingTextInput()) return true;
+        Element focus = Core.scene == null ? null : Core.scene.getKeyboardFocus();
+        return focus != null && (focus == layer || focus.isDescendantOf(layer));
+    }
+
     private static float mobileEditorTopOffset(Dialog modal){
         float inset = 82f;
         Element notice = modal.find("logicsugar-mobile-notice");
@@ -63,7 +90,7 @@ final class CopilotHud{
             showing = null;
             return;
         }
-        Dialog modal = Core.scene.getDialog();
+        Dialog modal = topmostVisibleDialog();
         Group parent = modal == null ? Vars.ui.hudGroup : modal;
         if(parent == null) return;
         if(!isSupportedModal(modal)){
@@ -73,6 +100,11 @@ final class CopilotHud{
         if(layer.parent != parent){
             layer.remove();
             parent.addChild(layer);
+        }else{
+            SnapshotSeq<Element> siblings = parent.getChildren();
+            if(siblings.size > 0 && siblings.peek() != layer){
+                layer.toFront();
+            }
         }
         float width = Workbench.width(), height = Workbench.height();
         float desiredTop = 0f;
@@ -80,6 +112,8 @@ final class CopilotHud{
             if(parent == Vars.ui.logic) desiredTop = LogicEditorBridge.hudTopOffset(Vars.ui.logic);
             else if(isSugarMobileEditor(modal)) desiredTop = mobileEditorTopOffset(modal);
         }
+        // Keep the active AskUser TextField alive while the user is typing or soft keyboard resizes the viewport.
+        if(showing == pending && pending != null && isInputFocused()) return;
         if(session == s && showing == pending && busy == s.running() && w == width && h == height && Math.abs(topOffset - desiredTop) <= 1f) return;
         if(showing != pending) answer = "";
         session = s;
@@ -97,8 +131,9 @@ final class CopilotHud{
         if(pending != null){
             card.background(Styles.black);
             card.image().height(3f).color(Pal.accent).growX().padBottom(8f).row();
-            ask(card, pending);
-            layer.add(card).width(Math.min(400f, space)).maxHeight(Math.max(1f, height - 20f)).padRight(8f);
+            float cardWidth = Math.min(400f, space);
+            ask(card, pending, cardWidth);
+            layer.add(card).width(cardWidth).maxHeight(Math.max(1f, height - 20f)).padRight(8f);
         }else{
             if(desiredTop > 0f) layer.top().marginTop(desiredTop);
             card.table(head -> {
@@ -120,28 +155,48 @@ final class CopilotHud{
         }
     }
 
-    private void ask(Table card, PlayerQuestion q){
+    private void ask(Table card, PlayerQuestion q, float cardWidth){
+        float contentWidth = Math.max(60f, cardWidth - 36f);
+        float paneMaxHeight = Math.min(320f, Math.max(54f, h - 200f));
         card.add(q.external ? "AskUser   /   MCP" : "MLOG   /   " + tr("phase.waiting"))
             .color(Pal.accent).left().padBottom(6f).row();
         card.pane(Styles.smallPane, list -> {
             list.top().left();
-            list.defaults().growX().padBottom(6f);
-            list.add(plain(q.question)).wrap().row();
+            list.defaults().width(contentWidth).padBottom(6f);
+            list.add(plain(q.question)).wrap().left().row();
             for(String option : q.options){
-                TextButton b = list.button(plain(option), Styles.flatt, () -> q.answer(option)).name("mlogcopilot-choice").minHeight(42f).get();
+                TextButton b = list.button(plain(option), Styles.flatt, () -> q.answer(option))
+                    .name("mlogcopilot-choice").width(contentWidth).minHeight(42f).get();
+                b.margin(6f, 8f, 6f, 8f);
                 b.getLabel().setWrap(true);
+                b.getLabel().setAlignment(arc.util.Align.left);
+                b.getLabelCell().growX().minWidth(0f).left();
+                b.pack();
                 list.row();
             }
-        }).minHeight(0f).maxHeight(Math.min(320f, Math.max(54f, h - 170f))).growX().get().setScrollingDisabled(true, false);
+        }).minHeight(0f).maxHeight(paneMaxHeight).growX().get().setScrollingDisabled(true, false);
         card.row();
         TextField field = card.field(answer, text -> answer = text).minWidth(0f).height(42f).growX().get();
         field.setMaxLength(1000);
         field.setMessageText(tr("answer"));
+        Runnable submitAnswer = () -> {
+            String text = field.getText().trim();
+            if(!text.isEmpty()) q.answer(text);
+        };
+        field.addListener(new InputListener(){
+            @Override public boolean keyDown(InputEvent event, KeyCode keycode){
+                if(keycode == KeyCode.enter){
+                    submitAnswer.run();
+                    return true;
+                }
+                return false;
+            }
+        });
         card.row();
         card.table(buttons -> {
             buttons.button(tr("skip"), Styles.cleart, () -> q.dismiss("Player skipped this question. Do not ask again."))
                 .height(42f).growX().get().setColor(Color.lightGray);
-            buttons.button(tr("send"), Icon.ok, Styles.logict, () -> q.answer(field.getText())).height(42f).growX()
+            buttons.button(tr("send"), Icon.ok, Styles.logict, submitAnswer).height(42f).growX()
                 .disabled(b -> field.getText().trim().isEmpty());
         }).growX().padTop(4f);
     }
