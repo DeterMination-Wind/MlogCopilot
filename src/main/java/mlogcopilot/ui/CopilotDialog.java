@@ -145,8 +145,19 @@ public final class CopilotDialog{
         }
     }
 
+    private int targetKey = -1;
+
     private int currentTargetKey(){
-        return processor != null && processor.isValid() ? processor.pos() : -1;
+        return targetKey;
+    }
+
+    private void syncTargetIfClean(){
+        String latest = readTarget();
+        if(state.base.equals(state.code) && !state.base.equals(latest)){
+            state.base = state.code = latest;
+            state.undo = null;
+            state.diagnostic = "";
+        }
     }
 
     private List<Session> sessionsForKey(int key){
@@ -190,15 +201,12 @@ public final class CopilotDialog{
         privileged = logic != null ? Boolean.TRUE.equals(field(logic, "privileged")) :
             build != null && build.block != null && build.block.privileged;
 
-        int nextKey = currentTargetKey();
+        targetKey = (build != null && build.isValid()) ? build.pos() : -1;
+        int nextKey = targetKey;
         Session restored = activeSessionByPos.get(Integer.valueOf(nextKey));
         if(restored != null){
             state = restored;
-            String latest = readTarget();
-            if(state.base.equals(state.code) && !state.base.equals(latest)){
-                state.base = state.code = latest;
-                state.diagnostic = "";
-            }
+            syncTargetIfClean();
         }else{
             state = createFreshSession(readTarget());
             sessionsForKey(nextKey).add(state);
@@ -288,16 +296,30 @@ public final class CopilotDialog{
         }catch(RuntimeException ex){
             s.phase = AgentPhase.ERROR;
             s.stopped = System.nanoTime();
+            s.requestFailed = true;
+            s.lastFailedPrompt = s.prompt;
             error(ex.getMessage());
         }
     }
 
-    void steer(String instruction){
+    void retryLast(){
         Session s = state;
-        if(!s.running() || instruction == null || instruction.trim().isEmpty()) return;
+        if(s.running()) return;
+        if(s.lastFailedPrompt != null && !s.lastFailedPrompt.trim().isEmpty()){
+            s.prompt = s.lastFailedPrompt;
+            if(visible()) view.rebuild();
+        }
+        start();
+    }
+
+    boolean steer(String instruction){
+        Session s = state;
+        if(!s.running() || instruction == null || instruction.trim().isEmpty()) return false;
         if(s.handle.steer(instruction.trim())){
             s.steerText = "";
+            return true;
         }
+        return false;
     }
 
     void createNewSession(){
@@ -309,6 +331,7 @@ public final class CopilotDialog{
         list.add(0, fresh);
         state = fresh;
         activeSessionByPos.put(Integer.valueOf(key), state);
+        view.tab = 0;
         if(visible()) view.rebuild();
     }
 
@@ -317,11 +340,7 @@ public final class CopilotDialog{
         int key = currentTargetKey();
         state = target;
         activeSessionByPos.put(Integer.valueOf(key), state);
-        String latest = readTarget();
-        if(state.base.equals(state.code) && !state.base.equals(latest)){
-            state.base = state.code = latest;
-            state.diagnostic = "";
-        }
+        syncTargetIfClean();
         if(visible()) view.rebuild();
     }
 
@@ -337,6 +356,8 @@ public final class CopilotDialog{
         if(state == target){
             state = list.get(0);
             activeSessionByPos.put(Integer.valueOf(key), state);
+            syncTargetIfClean();
+            view.tab = 0;
         }
         if(visible()) view.rebuild();
     }
@@ -366,7 +387,7 @@ public final class CopilotDialog{
                     btn.getLabel().setWrap(true);
                     row.button(Icon.trash, Styles.cleari, () -> {
                         modal.hide();
-                        deleteSession(item);
+                        confirm(tr("sessions.delete-confirm"), () -> deleteSession(item));
                     }).size(44f).padLeft(4f);
                 }).growX().minWidth(0f).row();
             }
@@ -381,13 +402,27 @@ public final class CopilotDialog{
         if(s.running()) return;
         s.agentSession.reset();
         s.firstPrompt = "";
+        s.prompt = "";
+        s.lastFailedPrompt = "";
+        s.steerText = "";
+        s.diagnostic = "";
+        s.activeTool = "";
         s.activities.clear();
         s.promptTokens = s.completionTokens = s.cachedTokens = 0;
+        s.contextWindow = 0;
         s.plan = s.output = s.thinking = s.report = "";
+        s.thinkingExpanded = false;
         s.phase = null;
+        s.progress = 0f;
+        s.started = s.stopped = 0L;
+        s.toolCount = 0;
+        s.notice = false;
         s.status = tr("status.ready");
         s.failed = false;
+        s.requestFailed = false;
         s.activityVersion++;
+        s.thinkingVersion++;
+        view.tab = 0;
         if(visible()) view.rebuild();
     }
 

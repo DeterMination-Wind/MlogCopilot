@@ -27,4 +27,23 @@ class WorkbenchTest{
     @Test void untrustedLabelsCannotSetSceneColors(){
         assertEquals("[[red]text[[]", Session.plain("[red]text[]"));
     }
+
+    @Test void thinkingChunksAndMemoryCapBoundUiCost(){
+        StringBuilder sb = new StringBuilder();
+        for(int i = 0; i < 600; i++){
+            sb.append("step ").append(i).append(": analyze logic processor state\n");
+        }
+        String trimmed = Session.trimThinkingTail(sb.toString());
+        assertTrue(trimmed.length() <= Session.MAX_THINKING_CHARS + 4);
+        assertTrue(trimmed.startsWith("...\n"));
+
+        java.util.List<String> chunks = Workbench.chunkThinking(trimmed);
+        assertTrue(chunks.size() >= 15 && chunks.size() <= 30);
+        StringBuilder rejoined = new StringBuilder();
+        for(String c : chunks){
+            assertTrue(c.length() <= 420);
+            rejoined.append(c);
+        }
+        assertEquals(trimmed, rejoined.toString());
+    }
 }

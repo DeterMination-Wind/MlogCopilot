@@ -8,7 +8,7 @@ public final class ProviderProfiles{
     private static final Profile[] PROFILES = {
         new Profile("openai", "mlogcopilot.platform.openai", "responses", "https://api.openai.com/v1/responses", "gpt-4.1-mini"),
         new Profile("deepseek", "mlogcopilot.platform.deepseek", "compatible", "https://api.deepseek.com/chat/completions", "deepseek-chat"),
-        new Profile("opencode-go", "mlogcopilot.platform.opencode-go", "compatible", "https://opencode.ai/zen/go/v1/chat/completions", "deepseek-flash"),
+        new Profile("opencode-go", "mlogcopilot.platform.opencode-go", "compatible", "https://opencode.ai/zen/go/v1/chat/completions", "deepseek-v4.1-flash"),
         new Profile("openrouter", "mlogcopilot.platform.openrouter", "compatible", "https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini"),
         new Profile("siliconflow", "mlogcopilot.platform.siliconflow", "compatible", "https://api.siliconflow.cn/v1/chat/completions", "Qwen/Qwen2.5-72B-Instruct"),
         new Profile("newapi", "mlogcopilot.platform.newapi", "compatible", "http://127.0.0.1:3000/v1/chat/completions", "gpt-4o-mini"),

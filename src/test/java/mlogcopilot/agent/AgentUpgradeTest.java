@@ -207,7 +207,7 @@ class AgentUpgradeTest{
         mlogcopilot.ui.ProviderProfiles.Profile profile = mlogcopilot.ui.ProviderProfiles.find("opencode-go");
         assertNotNull(profile);
         assertEquals("https://opencode.ai/zen/go/v1/chat/completions", profile.endpoint);
-        assertEquals("deepseek-flash", profile.model);
+        assertEquals("deepseek-v4.1-flash", profile.model);
         assertTrue(SseHttpClient.isOpenCodeEndpoint("https://opencode.ai/zen/go/v1/chat/completions"));
         assertTrue(SseHttpClient.isOpenCodeEndpoint("https://opencode.ai/inference/go/v1/responses"));
         assertFalse(SseHttpClient.isOpenCodeEndpoint("https://api.openai.com/v1/responses"));
@@ -222,7 +222,7 @@ class AgentUpgradeTest{
         for(int i = 0; i < 2; i++){
             runner.start(AgentRequest.builder()
                 .endpoint("https://opencode.ai/zen/go/v1/chat/completions")
-                .model("deepseek-flash")
+                .model("deepseek-v4.1-flash")
                 .prompt("Turn " + (i + 1))
                 .session(session)
                 .provider(new StubProvider(){
@@ -251,5 +251,56 @@ class AgentUpgradeTest{
         public ProviderCapabilities capabilities(){
             return ProviderCapabilities.compatible();
         }
+    }
+
+    @Test
+    void midRunFailurePreservesSessionHistoryAndDraftForFollowUp() throws Exception{
+        AgentSession session = new AgentSession();
+        AtomicInteger calls = new AtomicInteger();
+        BlockingQueue<AgentResult> results = new LinkedBlockingQueue<>();
+        runner.start(AgentRequest.builder()
+            .prompt("Write a counter")
+            .session(session)
+            .provider(new StubProvider(){
+                @Override
+                public void stream(LlmRequest request, LlmEventListener listener) throws Exception{
+                    int n = calls.incrementAndGet();
+                    if(n == 1){
+                        listener.onEvent(LlmEvent.toolCall("tc_1", "set_draft", "{\"code\":\"set x 1\\nend\"}"));
+                        listener.onEvent(LlmEvent.done());
+                    }else{
+                        throw new java.io.IOException("Simulated transient disconnect");
+                    }
+                }
+            }).build(), null, results::add);
+        AgentResult failed = results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(failed);
+        assertFalse(failed.success);
+        assertFalse(failed.cancelled);
+        assertTrue(failed.code.contains("set x 1"), "Draft edits must survive mid-run error");
+        assertTrue(session.hasHistory(), "Completed tool turn must be committed to session on failure");
+    }
+
+    @Test
+    void activeStreamingLongerThanIdleTimeoutSucceeds() throws Exception{
+        BlockingQueue<AgentResult> results = new LinkedBlockingQueue<>();
+        runner.start(AgentRequest.builder()
+            .prompt("Slow active stream")
+            .limits(new AgentLimits(4, 0, 1000L))
+            .provider(new StubProvider(){
+                @Override
+                public void stream(LlmRequest request, LlmEventListener listener) throws Exception{
+                    // Stream for 1.5s (> 1000ms idle timeout) with 300ms heartbeats
+                    for(int i = 0; i < 5; i++){
+                        Thread.sleep(300L);
+                        listener.onEvent(LlmEvent.reasoning("thinking step " + i + "\n"));
+                    }
+                    listener.onEvent(LlmEvent.text("```mlog\nset a 1\nend\n```"));
+                    listener.onEvent(LlmEvent.done());
+                }
+            }).build(), null, results::add);
+        AgentResult ok = results.poll(6, TimeUnit.SECONDS);
+        assertNotNull(ok);
+        assertTrue(ok.success, "Actively streaming model must not be killed by idle timeout: " + ok.error);
     }
 }

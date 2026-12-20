@@ -29,6 +29,10 @@ public final class AgentResult{
     }
 
     public static AgentResult cancelled(){
-        return new AgentResult(false, true, "", "Request cancelled", "", null);
+        return cancelled("");
+    }
+
+    public static AgentResult cancelled(String code){
+        return new AgentResult(false, true, code, "Request cancelled", "", null);
     }
 }

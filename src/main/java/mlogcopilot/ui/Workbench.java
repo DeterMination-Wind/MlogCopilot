@@ -3,6 +3,8 @@ package mlogcopilot.ui;
 import arc.Core;
 import arc.graphics.Color;
 import arc.input.KeyCode;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
 import arc.util.Align;
@@ -15,13 +17,18 @@ import mindustry.ui.dialogs.BaseDialog;
 import mlogcopilot.agent.AgentTask;
 import mlogcopilot.util.TextUtil;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static mlogcopilot.ui.Session.*;
 
 /** Uses scene units throughout. Compact layouts share the same editor and workflow state. */
 final class Workbench extends BaseDialog{
+    private static final int THINKING_CHUNK_SIZE = 420;
+    private static final long THINKING_SYNC_INTERVAL_MS = 180L;
+
     private static final class CardSlot{
         final Table wrapper;
         int renderedRevision;
@@ -29,6 +36,18 @@ final class Workbench extends BaseDialog{
             this.wrapper = wrapper;
             this.renderedRevision = renderedRevision;
         }
+    }
+
+    private static final class ThinkingState{
+        boolean shown;
+        boolean expanded;
+        int renderedVersion = -1;
+        long lastSyncMs;
+        Label headerMeta;
+        ScrollPane pane;
+        Table chunkTable;
+        final List<Label> chunkLabels = new ArrayList<Label>();
+        final List<String> chunkTexts = new ArrayList<String>();
     }
 
     private final CopilotDialog owner;
@@ -48,7 +67,10 @@ final class Workbench extends BaseDialog{
         add(frame).grow().minSize(0f);
         addCloseListener();
         keyDown(KeyCode.enter, () -> {
-            if(Core.input.ctrl() && Core.scene.getDialog() == this && !owner.state.running()) owner.start();
+            if(Core.input.ctrl() && Core.scene.getDialog() == this && !owner.state.running()
+                && (Core.scene.getKeyboardFocus() == composer || !(Core.scene.getKeyboardFocus() instanceof TextArea))){
+                owner.start();
+            }
         });
         update(() -> {
             if(isShown() && !Core.input.isShowingTextInput() && (layout != layout(width(), height()) || column != columnWidth(width()))) rebuild();
@@ -181,9 +203,12 @@ final class Workbench extends BaseDialog{
             if(s.running()){
                 actions.button(tr("stop"), Icon.cancel, Styles.flatt, owner::cancelRequest).growX().height(44f);
             }else{
-                String runLabel = s.failed ? tr("retry") : tr("run");
-                actions.button(runLabel, s.failed ? Icon.refresh : Icon.play, Styles.logict, owner::start)
+                actions.button(tr("run"), Icon.play, Styles.logict, owner::start)
                     .name("mlogcopilot-run").growX().height(44f).tooltip("Ctrl + Enter");
+                if(s.requestFailed && !s.lastFailedPrompt.isEmpty()){
+                    actions.button(tr("retry"), Icon.refresh, Styles.flatBordert, owner::retryLast)
+                        .height(44f).padLeft(4f);
+                }
                 actions.button(Icon.cancel, Styles.cleari, () -> { prompt.setText(""); s.prompt = ""; })
                     .size(44f).tooltip("@mlogcopilot.clear");
             }
@@ -195,14 +220,25 @@ final class Workbench extends BaseDialog{
                 steerField.setMaxLength(1000);
                 steerField.setMessageText(tr("steer-hint"));
                 steerField.changed(() -> s.steerText = steerField.getText());
-                steerRow.add(steerField).growX().minWidth(0f).height(38f).padRight(4f);
-                steerRow.button(tr("steer-send"), Styles.flatBordert, () -> {
+                Runnable sendSteer = () -> {
                     String text = steerField.getText().trim();
-                    if(!text.isEmpty()){
-                        owner.steer(text);
+                    if(!text.isEmpty() && owner.steer(text)){
                         steerField.setText("");
                     }
-                }).height(38f).padLeft(2f).padRight(2f);
+                };
+                steerField.addListener(new InputListener(){
+                    @Override public boolean keyDown(InputEvent event, KeyCode keycode){
+                        if(keycode == KeyCode.enter){
+                            sendSteer.run();
+                            return true;
+                        }
+                        return false;
+                    }
+                });
+                steerRow.add(steerField).growX().minWidth(0f).height(38f).padRight(4f);
+                steerRow.button(tr("steer-send"), Styles.flatBordert, sendSteer)
+                    .disabled(b -> steerField.getText().trim().isEmpty())
+                    .height(38f).padLeft(2f).padRight(2f);
             }).growX().padBottom(6f).row();
         }
     }
@@ -226,28 +262,47 @@ final class Workbench extends BaseDialog{
             feed.add(plain(TextUtil.limit(s.report, 24000))).wrap().row();
         }
 
-        // Collapsible thinking preview
+        // Collapsible, scrollable, chunked thinking preview (throttled & memory-bounded)
         Table thinkingBox = new Table();
         thinkingBox.top().left();
-        boolean[] lastThinkingShown = {false};
-        boolean[] lastThinkingExpanded = {s.thinkingExpanded};
-        thinkingBox.update(() -> {
-            boolean hasThinking = !s.thinking.isEmpty();
-            if(hasThinking != lastThinkingShown[0] || s.thinkingExpanded != lastThinkingExpanded[0]){
-                lastThinkingShown[0] = hasThinking;
-                lastThinkingExpanded[0] = s.thinkingExpanded;
-                rebuildThinkingBox(thinkingBox, s);
-            }
-        });
-        if(!s.thinking.isEmpty()){
-            lastThinkingShown[0] = true;
-            rebuildThinkingBox(thinkingBox, s);
-        }
+        ThinkingState thinkingState = new ThinkingState();
+        thinkingState.expanded = s.thinkingExpanded;
+        thinkingBox.update(() -> updateThinkingBox(thinkingBox, s, thinkingState));
+        updateThinkingBox(thinkingBox, s, thinkingState);
         feed.add(thinkingBox).growX().minWidth(0f).left().row();
 
-        // Compact capped plan & streaming output previews
-        feed.labelWrap(() -> plain(TextUtil.limit(s.plan, 600))).color(Pal.accent).row();
-        feed.labelWrap(() -> plain(TextUtil.limit(s.output, 700))).color(Color.lightGray).row();
+        // Compact capped plan & streaming output previews (update only when text changes)
+        Label planLbl = new Label("");
+        planLbl.setWrap(true);
+        planLbl.setColor(Pal.accent);
+        String[] lastPlan = {""};
+        planLbl.update(() -> {
+            if(!s.plan.equals(lastPlan[0])){
+                lastPlan[0] = s.plan;
+                planLbl.setText(plain(TextUtil.limit(s.plan, 600)));
+            }
+        });
+        if(!s.plan.isEmpty()){
+            lastPlan[0] = s.plan;
+            planLbl.setText(plain(TextUtil.limit(s.plan, 600)));
+        }
+        feed.add(planLbl).growX().minWidth(0f).left().row();
+
+        Label outputLbl = new Label("");
+        outputLbl.setWrap(true);
+        outputLbl.setColor(Color.lightGray);
+        String[] lastOutput = {""};
+        outputLbl.update(() -> {
+            if(!s.output.equals(lastOutput[0])){
+                lastOutput[0] = s.output;
+                outputLbl.setText(plain(TextUtil.limit(s.output, 700)));
+            }
+        });
+        if(!s.output.isEmpty()){
+            lastOutput[0] = s.output;
+            outputLbl.setText(plain(TextUtil.limit(s.output, 700)));
+        }
+        feed.add(outputLbl).growX().minWidth(0f).left().row();
 
         // Incremental activity card container (no full clearChildren jitter on single-card updates)
         Table activityList = new Table();
@@ -265,23 +320,150 @@ final class Workbench extends BaseDialog{
         feed.add(activityList).growX().minWidth(0f).left().row();
     }
 
-    private void rebuildThinkingBox(Table box, Session s){
+    private void updateThinkingBox(Table box, Session s, ThinkingState st){
+        boolean hasThinking = !s.thinking.isEmpty();
+        if(hasThinking != st.shown || s.thinkingExpanded != st.expanded){
+            st.shown = hasThinking;
+            st.expanded = s.thinkingExpanded;
+            st.renderedVersion = -1;
+            st.lastSyncMs = 0L;
+            rebuildThinkingBox(box, s, st);
+            return;
+        }
+        if(!hasThinking || st.renderedVersion == s.thinkingVersion) return;
+        long now = System.currentTimeMillis();
+        if(s.running() && st.lastSyncMs > 0L && now - st.lastSyncMs < THINKING_SYNC_INTERVAL_MS){
+            return;
+        }
+        st.renderedVersion = s.thinkingVersion;
+        st.lastSyncMs = now;
+        if(st.headerMeta != null){
+            st.headerMeta.setText(thinkingHeaderText(s));
+        }
+        if(st.expanded && st.pane != null && st.chunkTable != null){
+            syncThinkingChunks(s, st);
+        }
+    }
+
+    private void rebuildThinkingBox(Table box, Session s, ThinkingState st){
         box.clearChildren();
+        st.headerMeta = null;
+        st.pane = null;
+        st.chunkTable = null;
+        st.chunkLabels.clear();
+        st.chunkTexts.clear();
         if(s.thinking.isEmpty()) return;
+
         Table card = new Table(Styles.black6);
         card.top().left();
         card.image(Tex.whiteui).color(Color.valueOf("9fa8da")).width(3f).growY().padRight(4f);
         card.table(inner -> {
             inner.top().left().margin(5f, 7f, 5f, 7f);
             inner.defaults().growX().minWidth(0f).left();
-            String chevron = s.thinkingExpanded ? "[[-]" : "[[+]";
-            inner.add("[#9fa8da]" + tr("thinking-preview") + "[]  [gray]" + chevron + "[]").left().row();
+
+            Table header = new Table();
+            header.left();
+            st.headerMeta = header.add(thinkingHeaderText(s)).growX().minWidth(0f).left().get();
+            header.clicked(() -> s.thinkingExpanded = !s.thinkingExpanded);
+            inner.add(header).growX().minWidth(0f).minHeight(34f).left().row();
+
             if(s.thinkingExpanded){
-                inner.labelWrap(() -> plain(TextUtil.limit(s.thinking, 900))).color(Color.lightGray).padTop(3f).row();
+                Table chunks = new Table();
+                chunks.top().left().marginRight(6f);
+                chunks.defaults().growX().minWidth(0f).left();
+                ScrollPane pane = new ScrollPane(chunks, Styles.smallPane);
+                pane.setScrollingDisabled(true, false);
+                pane.setFadeScrollBars(false);
+                pane.setCancelTouchFocus(false);
+                pane.addListener(new InputListener(){
+                    @Override public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                        float maxY = pane.getMaxY();
+                        if(maxY > 0.5f && ((amountY < 0f && pane.getScrollY() > 0.5f) || (amountY > 0f && pane.getScrollY() < maxY - 0.5f))){
+                            event.stop();
+                        }
+                        return false;
+                    }
+                });
+                st.chunkTable = chunks;
+                st.pane = pane;
+                float maxH = (layout & 2) != 0 ? 150f : 220f;
+                inner.add(pane).growX().minWidth(0f).maxHeight(maxH).minHeight(48f).padTop(4f).row();
+                syncThinkingChunks(s, st);
             }
         }).growX().minWidth(0f);
-        card.clicked(() -> s.thinkingExpanded = !s.thinkingExpanded);
+        st.renderedVersion = s.thinkingVersion;
+        st.lastSyncMs = System.currentTimeMillis();
         box.add(card).growX().minWidth(0f).padBottom(4f).row();
+    }
+
+    private String thinkingHeaderText(Session s){
+        String chevron = s.thinkingExpanded ? "[[-]" : "[[+]";
+        int len = s.thinking.length();
+        String size = len >= 1000 ? (len / 1000) + "." + ((len % 1000) / 100) + "k" : String.valueOf(len);
+        return "[#9fa8da]" + tr("thinking-preview") + "[]  [gray]" + size + "  " + chevron + "[]";
+    }
+
+    private void syncThinkingChunks(Session s, ThinkingState st){
+        ScrollPane pane = st.pane;
+        Table chunkTable = st.chunkTable;
+        boolean followBottom = s.running() && (pane.getMaxY() <= 1f || pane.getScrollY() >= pane.getMaxY() - 28f);
+        List<String> next = chunkThinking(s.thinking);
+        int common = Math.min(st.chunkLabels.size(), next.size());
+        for(int i = 0; i < common; i++){
+            String escaped = plain(next.get(i));
+            if(!escaped.equals(st.chunkTexts.get(i))){
+                st.chunkTexts.set(i, escaped);
+                st.chunkLabels.get(i).setText(escaped);
+            }
+        }
+        if(next.size() > st.chunkLabels.size()){
+            for(int i = st.chunkLabels.size(); i < next.size(); i++){
+                String escaped = plain(next.get(i));
+                Label lbl = new Label(escaped);
+                lbl.setWrap(true);
+                lbl.setColor(Color.lightGray);
+                lbl.setAlignment(Align.topLeft);
+                st.chunkLabels.add(lbl);
+                st.chunkTexts.add(escaped);
+                chunkTable.add(lbl).growX().minWidth(0f).left().padBottom(2f).row();
+            }
+        }else if(next.size() < st.chunkLabels.size()){
+            while(st.chunkLabels.size() > next.size()){
+                int last = st.chunkLabels.size() - 1;
+                Label removed = st.chunkLabels.remove(last);
+                st.chunkTexts.remove(last);
+                chunkTable.removeChild(removed);
+            }
+        }
+        if(followBottom){
+            chunkTable.invalidateHierarchy();
+            pane.layout();
+            pane.setScrollY(pane.getMaxY());
+        }
+    }
+
+    static List<String> chunkThinking(String text){
+        List<String> out = new ArrayList<String>();
+        if(text == null || text.isEmpty()) return out;
+        int len = text.length();
+        int start = 0;
+        while(start < len){
+            int end = Math.min(len, start + THINKING_CHUNK_SIZE);
+            if(end < len){
+                int nl = text.lastIndexOf('\n', end);
+                if(nl > start + (THINKING_CHUNK_SIZE / 2)){
+                    end = nl + 1;
+                }else{
+                    int sp = text.lastIndexOf(' ', end);
+                    if(sp > start + (THINKING_CHUNK_SIZE / 2)){
+                        end = sp + 1;
+                    }
+                }
+            }
+            out.add(text.substring(start, end));
+            start = end;
+        }
+        return out;
     }
 
     private void syncActivityCards(Table container, Session s, Map<Session.Activity, CardSlot> slots, int[] renderedCount){

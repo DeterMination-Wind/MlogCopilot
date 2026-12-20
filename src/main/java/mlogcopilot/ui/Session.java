@@ -46,9 +46,11 @@ final class Session{
 
     int index = 1;
     String firstPrompt = "";
-    String prompt = "", base = "", code = "", sourceDraft = "", undo, report = "", plan = "", output = "", thinking = "", status = "";
+    String prompt = "", lastFailedPrompt = "", base = "", code = "", sourceDraft = "", undo, report = "", plan = "", output = "", thinking = "", status = "";
     String diagnostic = "", activeTool = "", model = "", steerText = "";
+    static final int MAX_THINKING_CHARS = 8000;
     int activityVersion;
+    int thinkingVersion;
     int promptTokens, completionTokens, cachedTokens, contextWindow;
     boolean thinkingExpanded;
     AgentTask mode = AgentTask.GENERATE;
@@ -57,7 +59,7 @@ final class Session{
     int toolCount, epoch;
     long started, stopped;
     float progress;
-    boolean notice, failed;
+    boolean notice, failed, requestFailed;
 
     static String tr(String key){
         return Core.bundle.get("mlogcopilot." + key, key);
@@ -124,10 +126,12 @@ final class Session{
         model = CopilotSettings.model();
         notice = true;
         failed = false;
+        requestFailed = false;
         activeTool = plan = output = thinking = report = diagnostic = "";
         runningTools.clear();
         activities.clear();
         activityVersion++;
+        thinkingVersion++;
         status = tr("status.started");
     }
 
@@ -138,7 +142,11 @@ final class Session{
             return;
         }
         if(event.phase == AgentPhase.THINKING){
-            thinking = event.message;
+            String next = trimThinkingTail(event.message);
+            if(!next.equals(thinking)){
+                thinking = next;
+                thinkingVersion++;
+            }
             return;
         }
         if(event.phase == AgentPhase.USAGE){
@@ -246,9 +254,19 @@ final class Session{
         activeTool = "";
         progress = 1f;
         failed = !result.success && !result.cancelled;
+        requestFailed = !result.success && !result.cancelled && result.validation == null;
+        if(requestFailed){
+            lastFailedPrompt = prompt;
+        }else if(result.success){
+            lastFailedPrompt = "";
+        }
         if(result.cancelled){
             phase = AgentPhase.CANCELLED;
             status = phaseName();
+            if(result.code != null && !result.code.trim().isEmpty() && !result.code.equals(code)){
+                code = result.code;
+                sourceDraft = result.code;
+            }
         }else if(result.validation != null){
             output = "";
             code = result.code;
@@ -260,7 +278,11 @@ final class Session{
             report = result.report;
             status = tr("report-ready");
         }else{
-            // Keep partial output on error so the user can inspect what happened before failure.
+            // Keep partial output and any draft edits made before failure so the user can follow up or retry.
+            if(result.code != null && !result.code.trim().isEmpty() && !result.code.equals(code)){
+                code = result.code;
+                sourceDraft = result.code;
+            }
             status = result.error;
         }
         activityVersion++;
@@ -271,5 +293,15 @@ final class Session{
         for(MlogDiagnostic issue : result.diagnostics) text.append('\n').append(issue);
         diagnostic = TextUtil.limit(text.toString(), 16000);
         failed = result.hasErrors();
+    }
+
+    static String trimThinkingTail(String raw){
+        if(raw == null || raw.isEmpty()) return "";
+        if(raw.length() <= MAX_THINKING_CHARS) return raw;
+        int start = raw.length() - MAX_THINKING_CHARS;
+        int nl = raw.indexOf('\n', start);
+        if(nl > start && nl - start < 120) start = nl + 1;
+        String tail = raw.substring(start);
+        return tail.startsWith("...\n") ? tail : "...\n" + tail;
     }
 }

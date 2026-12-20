@@ -71,7 +71,7 @@ public final class SseHttpClient{
         Map<String, String> extra = new LinkedHashMap<String, String>();
         if(!isOpenCodeEndpoint(endpoint)) return extra;
         if(!hasHeaderIgnoreCase(existingHeaders, "User-Agent")){
-            extra.put("User-Agent", "MlogCopilot/0.3.0");
+            extra.put("User-Agent", "MlogCopilot/0.3.1");
         }
         if(!hasHeaderIgnoreCase(existingHeaders, "x-opencode-client")){
             extra.put("x-opencode-client", "mlog-copilot");
@@ -90,6 +90,8 @@ public final class SseHttpClient{
 
 
     public static void post(LlmRequest request, String body, EventConsumer consumer) throws Exception{
+        int maxRetries = (request.maxOutputTokens > 0 && request.maxOutputTokens <= 64 && request.timeoutMillis <= 30_000)
+            ? 0 : MAX_TRANSIENT_RETRIES;
         long backoffMs = 800L;
         for(int attempt = 0; ; attempt++){
             boolean[] emitted = {false};
@@ -104,7 +106,7 @@ public final class SseHttpClient{
                 postOnce(request, body, tracked);
                 return;
             }catch(HttpStatusException httpErr){
-                if(!emitted[0] && attempt < MAX_TRANSIENT_RETRIES && httpErr.isTransient()){
+                if(!emitted[0] && attempt < maxRetries && httpErr.isTransient()){
                     long wait = httpErr.retryAfterMillis > 0L ? Math.min(httpErr.retryAfterMillis, 10_000L) : backoffMs;
                     sleepCancellable(request, wait);
                     backoffMs = Math.min(backoffMs * 2L, 5000L);
@@ -112,7 +114,7 @@ public final class SseHttpClient{
                 }
                 throw httpErr;
             }catch(IOException ioErr){
-                if(!emitted[0] && attempt < MAX_TRANSIENT_RETRIES && !(ioErr instanceof SocketTimeoutException) && isRetryableIo(ioErr)){
+                if(!emitted[0] && attempt < maxRetries && !(ioErr instanceof SocketTimeoutException) && isRetryableIo(ioErr)){
                     sleepCancellable(request, backoffMs);
                     backoffMs = Math.min(backoffMs * 2L, 5000L);
                     continue;
@@ -123,6 +125,12 @@ public final class SseHttpClient{
     }
 
     private static boolean isRetryableIo(IOException error){
+        if(error instanceof java.net.UnknownHostException
+            || error instanceof javax.net.ssl.SSLException
+            || error instanceof java.net.MalformedURLException
+            || error instanceof java.net.ConnectException){
+            return false;
+        }
         String msg = error.getMessage();
         if(msg == null) return true;
         String lower = msg.toLowerCase(Locale.ROOT);
@@ -196,13 +204,14 @@ public final class SseHttpClient{
             SseParser parser = new SseParser(consumer::accept);
             StringBuilder json = null;
             boolean first = true;
-            long start = System.nanoTime();
+            long lastActivity = System.nanoTime();
             while(!consumer.completed()){
                 checkCancelled(request);
-                long remaining = request.timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-                if(remaining <= 0) throw new SocketTimeoutException("Provider timeout after " + request.timeoutMillis + " ms");
+                long remaining = request.timeoutMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastActivity);
+                if(remaining <= 0) throw new SocketTimeoutException("Provider idle timeout after " + request.timeoutMillis + " ms");
                 Object next = chunks.poll(Math.min(remaining, 100), TimeUnit.MILLISECONDS);
                 if(next == null) continue;
+                lastActivity = System.nanoTime();
                 checkCancelled(request);
                 if(next == EOF){
                     finished = true;

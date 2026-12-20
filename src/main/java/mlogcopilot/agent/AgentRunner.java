@@ -10,6 +10,7 @@ import mlogcopilot.util.TextUtil;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,18 +56,29 @@ public final class AgentRunner{
     public AgentHandle start(AgentRequest request, AgentEventListener events, AgentCompletionListener completion){
         AtomicBoolean cancelled = new AtomicBoolean();
         AgentHandle handle = new AgentHandle(cancelled);
-        FutureTask<AgentResult> task = new FutureTask<AgentResult>(() -> new Run(request, events, cancelled, handle).execute()){
+        final Run[] activeRun = new Run[1];
+        FutureTask<AgentResult> task = new FutureTask<AgentResult>(() -> {
+            Run run = new Run(request, events, cancelled, handle);
+            activeRun[0] = run;
+            return run.execute();
+        }){
             @Override protected void done(){
                 AgentResult result;
+                Run run = activeRun[0];
                 try{
                     result = get();
                 }catch(CancellationException e){
-                    result = AgentResult.cancelled();
+                    String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
+                    if(run != null) run.commitPartialOnInterruption("Request cancelled by user");
+                    result = AgentResult.cancelled(partialCode);
                 }catch(Exception e){
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
                     if(request != null && !request.apiKey.isEmpty()) message = message.replace(request.apiKey, "***");
-                    result = AgentResult.failure(TextUtil.limit(message, 1500), request == null ? "" : request.currentCode, null);
+                    String safeMsg = TextUtil.limit(message, 1500);
+                    String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
+                    if(run != null) run.commitPartialOnInterruption("Previous run failed: " + TextUtil.limit(safeMsg, 240));
+                    result = AgentResult.failure(safeMsg, partialCode, null);
                 }
                 AgentPhase phase = result.cancelled ? AgentPhase.CANCELLED : result.success ? AgentPhase.DONE : AgentPhase.ERROR;
                 if(events != null) events.onEvent(AgentEvent.phase(phase, result.error, 1f));
@@ -96,6 +108,8 @@ public final class AgentRunner{
         final int effectiveMaxOutput;
         final boolean isContinuation;
         String compactedSummary = "";
+        String committedBaseUserPrompt = "";
+        boolean sessionCommitted;
         float progress;
         int calls, questions;
         int lastReportedPromptTokens;
@@ -135,6 +149,7 @@ public final class AgentRunner{
             String pendingFollowUp = isContinuation ? continuationPrompt(request) : "";
 
             String runSessionId = request.session != null ? request.session.sessionId() : AgentSession.newSessionId();
+            committedBaseUserPrompt = baseUserPrompt;
             LlmRequest.Builder baseBuilder = LlmRequest.builder()
                 .endpoint(request.endpoint).apiKey(request.apiKey).model(request.model)
                 .systemPrompt(instructions(request)).userPrompt(baseUserPrompt)
@@ -170,7 +185,7 @@ public final class AgentRunner{
                 if(batch.isEmpty()){
                     // Check if a steering message arrived during streaming; if so, continue the loop.
                     String lateSteer = handle == null ? null : handle.pollSteering();
-                    if(lateSteer != null && round + 1 < request.limits.maxToolRounds){
+                    if(lateSteer != null && round <= request.limits.maxToolRounds){
                         history.add(new LlmTurn(answer, Collections.<LlmEvent>emptyList(), Collections.<String>emptyList()));
                         phase(AgentPhase.STEER, TextUtil.limit(lateSteer, 140), progress);
                         pendingFollowUp = "USER STEERING UPDATE:\n" + lateSteer;
@@ -291,6 +306,13 @@ public final class AgentRunner{
             String reply = "";
             for(int r = 0; r <= MAX_REPAIR_TOOL_ROUNDS; r++){
                 check();
+                String steering = handle == null ? null : handle.pollSteering();
+                if(steering != null){
+                    phase(AgentPhase.STEER, TextUtil.limit(steering, 140), progress);
+                    nextFollowUp = nextFollowUp.isEmpty()
+                        ? "USER STEERING UPDATE:\n" + steering
+                        : nextFollowUp + "\n\nUSER STEERING UPDATE:\n" + steering;
+                }
                 maybeCompactBeforeStep(base);
                 boolean allowTools = r < MAX_REPAIR_TOOL_ROUNDS;
                 List<LlmEvent> batch = new ArrayList<>();
@@ -316,21 +338,54 @@ public final class AgentRunner{
 
         private String resolveCandidateCode(String answer){
             if(draftBuffer != null && draftBuffer.isModified()){
+                String buffered = draftBuffer.code().trim();
                 String trimmed = answer == null ? "" : answer.trim();
                 if(trimmed.contains("```")){
-                    return extractCode(answer);
+                    try{
+                        return extractCode(answer);
+                    }catch(IllegalStateException ignored){
+                        if(!buffered.isEmpty()) return buffered;
+                    }
                 }
-                String buffered = draftBuffer.code().trim();
                 if(!buffered.isEmpty()) return buffered;
             }
             return extractCode(answer);
         }
 
+        String bestAvailableCode(){
+            if(draftBuffer != null && draftBuffer.isModified()){
+                String buffered = draftBuffer.code();
+                if(buffered != null && !buffered.trim().isEmpty()) return buffered;
+            }
+            return request == null ? "" : request.currentCode;
+        }
+
+        void commitPartialOnInterruption(String note){
+            if(sessionCommitted || request == null || request.session == null) return;
+            if(committedBaseUserPrompt.isEmpty() && history.isEmpty()) return;
+            StringBuilder reply = new StringBuilder();
+            if(note != null && !note.trim().isEmpty()){
+                reply.append("[").append(note.trim()).append("]");
+            }
+            if(draftBuffer != null && draftBuffer.isModified() && !draftBuffer.code().trim().isEmpty()){
+                reply.append("\nCurrent draft saved:\n```mlog\n")
+                    .append(TextUtil.limit(draftBuffer.code().trim(), 10_000))
+                    .append("\n```");
+            }
+            commitSession(committedBaseUserPrompt, reply.toString());
+        }
+
         private void commitSession(String initialUserPrompt, String finalAssistantReply){
             if(request.session == null) return;
+            sessionCommitted = true;
             List<LlmTurn> nextHistory = new ArrayList<>(history);
             if(finalAssistantReply != null && !finalAssistantReply.trim().isEmpty()){
-                nextHistory.add(new LlmTurn(TextUtil.limit(finalAssistantReply, 12_000),
+                String bounded = finalAssistantReply;
+                if(bounded.length() > 12_000){
+                    boolean fenced = bounded.trim().startsWith("```");
+                    bounded = bounded.substring(0, 11_980) + (fenced ? "\n...\n```" : "\n...");
+                }
+                nextHistory.add(new LlmTurn(bounded,
                     Collections.<LlmEvent>emptyList(), Collections.<String>emptyList()));
             }
             request.session.commit(initialUserPrompt, compactedSummary, nextHistory);
@@ -487,13 +542,19 @@ public final class AgentRunner{
             StringBuilder reasoning = new StringBuilder();
             long[] lastOutput = {0};
             long[] lastThinking = {0};
+            boolean[] thinkingTruncated = {false};
+            int[] lastEmittedThinkingLen = {0};
             Thread worker = Thread.currentThread();
             // Isolate per-attempt timeout so a summarizer timeout never poisons the global run cancellation flag.
             AtomicBoolean attemptCancelled = new AtomicBoolean(false);
             AtomicBoolean timedOut = new AtomicBoolean(false);
             AtomicBoolean finished = new AtomicBoolean(false);
             long timeoutMs = input.timeoutMillis > 0 ? input.timeoutMillis : request.limits.requestTimeoutMillis;
-            ScheduledFuture<?> deadline = clock.schedule(() -> {
+            AtomicLong lastActivityNanos = new AtomicLong(System.nanoTime());
+            long checkIntervalMs = Math.max(50L, Math.min(timeoutMs / 4L, 1000L));
+            ScheduledFuture<?> deadline = clock.scheduleAtFixedRate(() -> {
+                long idleMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastActivityNanos.get());
+                if(idleMs < timeoutMs) return;
                 synchronized(finished){
                     if(!finished.get()){
                         finished.set(true);
@@ -502,10 +563,11 @@ public final class AgentRunner{
                         worker.interrupt();
                     }
                 }
-            }, timeoutMs, TimeUnit.MILLISECONDS);
+            }, checkIntervalMs, checkIntervalMs, TimeUnit.MILLISECONDS);
             LlmRequest scopedInput = input.toBuilder().cancelled(attemptCancelled).build();
             try{
                 request.provider.stream(scopedInput, event -> {
+                    lastActivityNanos.set(System.nanoTime());
                     if(cancelled.get()){
                         attemptCancelled.set(true);
                         throw new CancellationException();
@@ -525,13 +587,16 @@ public final class AgentRunner{
                             break;
                         case REASONING_SUMMARY_DELTA:
                             reasoning.append(event.text);
-                            if(reasoning.length() > 400_000){
-                                reasoning.delete(0, reasoning.length() - 200_000);
+                            if(reasoning.length() > 16_000){
+                                reasoning.delete(0, reasoning.length() - 12_000);
+                                thinkingTruncated[0] = true;
                             }
                             long tNow = System.nanoTime();
-                            if(lastThinking[0] == 0 || tNow - lastThinking[0] >= 150_000_000L){
-                                emit(AgentEvent.thinking(reasoning.substring(Math.max(0, reasoning.length() - 1200)), progress));
+                            if(lastThinking[0] == 0 || tNow - lastThinking[0] >= 180_000_000L){
+                                String snap = thinkingSnapshot(reasoning, thinkingTruncated[0], 8_000);
+                                emit(AgentEvent.thinking(snap, progress));
                                 lastThinking[0] = tNow;
+                                lastEmittedThinkingLen[0] = reasoning.length();
                             }
                             break;
                         case TOOL_CALL:
@@ -558,6 +623,10 @@ public final class AgentRunner{
                 synchronized(finished){
                     finished.set(true);
                 }
+                if(cancelled.get()){
+                    Thread.interrupted();
+                    throw new CancellationException();
+                }
                 if(timedOut.get()){
                     // Clear interrupt status before throwing TimeoutException so caller can recover (e.g., summarizer fallback).
                     Thread.interrupted();
@@ -565,7 +634,20 @@ public final class AgentRunner{
                 }
             }
             check();
+            if(reasoning.length() > 0 && lastEmittedThinkingLen[0] != reasoning.length()){
+                emit(AgentEvent.thinking(thinkingSnapshot(reasoning, thinkingTruncated[0], 8_000), progress));
+            }
             return text.toString();
+        }
+
+        private static String thinkingSnapshot(StringBuilder reasoning, boolean alreadyTruncated, int maxChars){
+            if(reasoning.length() <= maxChars){
+                return alreadyTruncated ? "...\n" + reasoning.toString() : reasoning.toString();
+            }
+            int start = reasoning.length() - maxChars;
+            int nl = reasoning.indexOf("\n", start);
+            if(nl > start && nl - start < 120) start = nl + 1;
+            return "...\n" + reasoning.substring(start);
         }
 
         private void phase(AgentPhase phase, String message, float value){

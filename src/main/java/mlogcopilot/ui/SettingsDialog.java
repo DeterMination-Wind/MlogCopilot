@@ -358,7 +358,7 @@ public final class SettingsDialog{
         row.label(() -> {
             int v = (int)slider.getValue();
             if("temperature".equals(key)) return v < 0 ? "@mlogcopilot.temperature-auto" : String.valueOf(v / 10f);
-            if("max-output-tokens".equals(key)) return v <= 0 ? "@mlogcopilot.max-output-auto" : String.valueOf(v);
+            if("setup.timeout".equals(key)) return v + "s";
             return String.valueOf(v);
         }).color(Pal.accent).right().padLeft(8f);
         return slider;
@@ -415,7 +415,8 @@ public final class SettingsDialog{
         feedback.setText("@mlogcopilot.setup.testing");
         Thread worker = new Thread(() -> {
             long start = System.nanoTime();
-            String error = ProviderProbe.run(provider, request);
+            ProviderProbe.Outcome outcome = ProviderProbe.runDetailed(provider, request);
+            String error = outcome.key;
             long elapsed = (System.nanoTime() - start) / 1000000L;
             ModelLimits.ProbeResult detected = error.isEmpty()
                 ? ModelLimits.detect(request.endpoint, request.apiKey, request.model, 5000)
@@ -426,7 +427,9 @@ public final class SettingsDialog{
                 probe = null;
                 feedback.setColor(error.isEmpty() ? Pal.accent : Pal.remove);
                 if(!error.isEmpty()){
-                    feedback.setText("@mlogcopilot.setup." + error);
+                    String errText = Core.bundle.get("mlogcopilot.setup." + error, error);
+                    if(outcome.httpStatus > 0) errText += " · HTTP " + outcome.httpStatus;
+                    feedback.setText(errText);
                 }else{
                     String msg = Core.bundle.get("mlogcopilot.setup.test-ok") + " · " + elapsed + " ms";
                     if(detected != null){

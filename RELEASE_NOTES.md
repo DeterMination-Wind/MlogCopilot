@@ -4,39 +4,37 @@
 
 ## 中文
 
-### 新特性与改进（v0.3.0）
+### 修复与体验优化（v0.3.1）
 
-- **完整 Agent 工作台架构升级（多轮会话、草稿编辑、实时纠偏与沙盒仿真）**：
-  - **多轮会话与并列「会话」按钮**：工作台顶部新增与「生成 / 改写 / 分析」并列的 **会话** 按钮，支持按处理器新建、切换、删除独立会话与历史检查点
-  - **工具化草稿编辑与局部检索**：新增 `get_draft` / `set_draft` / `edit_draft` / `validate_draft` / `search_code` 工具，支持增量局部修改、应用时显示 `+/-N` 行数统计，以及运行中通过 **纠偏（Steer）** 输入框实时追加指令
-  - **离线 Mlog 沙盒仿真与处理器检查**：新增 `simulate_mlog`（基于 `LExecutor` 的 500 步 / 80ms 离线沙盒，支持 `mockVars` 与 `printbuffer` 输出检查）及 `inspect_processor(id?)`，无需写回即可验证逻辑行为
-  - **交互体验升级**：新增真实 Token / Prompt Cache 命中统计条、可折叠思考（Thinking）预览、可折叠工具调用小卡片、自动压缩横幅与一键重试（Retry）
-- **原生支持 OpenCode Go 端点**：
-  - 预设列表新增 **OpenCode Go**（默认端点 `https://opencode.ai/zen/go/v1/chat/completions`，默认模型 `deepseek-flash`），访问 `opencode.ai` 域名时自动注入稳定会话级 `x-opencode-session`、`x-opencode-request`、`x-opencode-client`、`x-opencode-project` 与规范 `User-Agent` 请求头
-- **KV-Cache 友好的自动上下文压缩与溢出恢复**：
-  - 修复多轮工具调用超过 16 万字符直接报 `Tool context exceeds 160000 characters` 中断的问题
-  - 正常增长严格 Append-Only 保护 KV/Prompt Cache，按 `/models` 探测或内置模型表（覆盖 128K ~ 1M）动态触发压缩，并在服务端 `context_length_exceeded` 时自动两阶段折叠并重试
-  - 新增 429/5xx 指数退避重试、连续重复工具调用（Doom-loop）熔断与工具修复循环防抖
-- **最大输出 Token 自动模式、`/models` 自动探测与 1M 上限**：
-  - 默认改为「自动」模式（不传 `max_tokens`/`max_output_tokens`，由服务端按模型原生上限输出），手动上限提升至 **1,048,576 (1M)** 并提供 `自动 / 16K / 64K / 128K / 1M` 快捷按钮；探测结果按 `endpoint|model` 隔离持久化
-- **校验与稳定性修复**：
-  - 修复原版/LogicSugar 检查流程中的编译前校验与草稿保留问题；精简系统提示词中约 2.3K Token 的重复内置手册注入
+- **单次请求改为「空闲超时（Idle Timeout）」**：
+  - 修复原请求超时按整段请求墙钟时间硬算、导致持续思考/流式输出的推理模型满 120s 被中途截断的问题；现在每次收到流式数据都会刷新看门狗，只有真正无响应卡死超过设定秒数才会超时
+- **报错/取消后支持直接追加消息并保留中间进度**：
+  - 拆分「AI 请求失败」与本地校验/UI 提示，查看诊断页不再把主按钮变为「重试」
+  - 请求报错后主按钮始终保持 **运行/发送**，可直接输入新消息继续追问，旁边提供独立 **重试** 按钮重跑失败提示词
+  - 中途报错或取消时自动保留已完成的安全工具轮次与 `DraftBuffer` 草稿修改，追问无需从零开始
+- **思考过程卡片支持平滑滚动与内存控制**：
+  - 思考内容上限锁定 8,000 字符滚动尾窗（单会话 ≤ 16 KB），流式输出采用 420 字符分块 `Label` + 180ms 节流增量渲染与视口裁剪，消除卡顿与每帧 GC 抖动
+  - 支持边界感知嵌套滚动（滚到顶/底后自然交还外层滚动）、点标题栏折叠不误触、向上回看历史时智能暂停自动滚底
+- **OpenCode Go 预设与设置/会话交互修复**：
+  - OpenCode Go 默认模型修正为 `deepseek-v4.1-flash`，`/models` 探测同步携带 OpenCode 请求头
+  - 「测试模型」失败时显示安全的三位 HTTP 状态码，并对 DNS/TLS/连接拒绝与短探测快速失败；超时滑块补充 `s` 单位
+  - `Steer` 输入框支持回车发送、失败不误清空、修复循环与末轮同样生效；`Ctrl+Enter` 不再在草稿编辑区误触发
+  - 删除会话新增二次确认并同步刷新目标代码；重置会话补全清理全部残留状态；修复处理器被摧毁时污染草稿箱会话桶及中文自定义知识库文件名被截断成 `md.md` 的问题
 
 ## English
 
-### New Features & Improvements (v0.3.0)
+### Fixes & UX Improvements (v0.3.1)
 
-- **Full Agent Workbench Architecture (Multi-Turn Sessions, Draft Tools, Mid-Run Steering & Offline Sandbox)**:
-  - **Multi-turn sessions & top-bar Session button**: Added a dedicated **Session** button alongside **Generate / Rewrite / Analyze** to create, switch, and delete per-processor sessions with checkpoints
-  - **Structured draft editing & code search**: Added `get_draft`, `set_draft`, `edit_draft`, `validate_draft`, and `search_code` tools for incremental edits, `+/-N` line-diff stats on apply, and a live **Steer** input bar to redirect an active run
-  - **Offline Mlog sandbox & processor inspection**: Added `simulate_mlog` (capped 500-step / 80ms offline `LExecutor` sandbox with `mockVars` and `printbuffer` capture) and `inspect_processor(id?)` to verify logic before writing back
-  - **Workbench UX upgrades**: Real token & prompt-cache usage meter, collapsible Thinking preview, tap-to-expand tool-call cards, compaction status banner, and one-tap Retry
-- **Native OpenCode Go Support**:
-  - Added the **OpenCode Go** provider preset (`https://opencode.ai/zen/go/v1/chat/completions`, default model `deepseek-flash`) with automatic per-session `x-opencode-session`, `x-opencode-request`, `x-opencode-client`, `x-opencode-project`, and `User-Agent` headers scoped strictly to `opencode.ai`
-- **KV-Cache-Friendly Context Compaction & Overflow Recovery**:
-  - Eliminated the 160K-character crash; keeps normal growth append-only to preserve KV/prompt cache hit rates, meters against real `/models` or built-in context windows (128K–1M), and performs two-stage overflow folding on provider `context_length_exceeded` errors
-  - Added 429/5xx exponential backoff retry, doom-loop circuit breaking, and anti-oscillation tool-enabled repair loops
-- **Auto Max Output Tokens, `/models` Probing & 1M Manual Cap**:
-  - Defaults to Auto (omits `max_tokens`/`max_output_tokens` so providers use the model's native maximum), raises manual cap to **1,048,576 (1M)** with `Auto / 16K / 64K / 128K / 1M` quick presets, and scopes probed limits by `endpoint|model`
-- **Validation & Reliability Fixes**:
-  - Improved LogicSugar compile-before-validate flow and draft preservation during checks; trimmed ~2.3K tokens of duplicated reference payload from system instructions
+- **Per-Request Idle Timeout Semantics**:
+  - Replaced hard wall-clock deadlines on streaming calls with an idle watchdog in both `SseHttpClient` and `AgentRunner`, so actively streaming reasoning models are never cut off mid-response while stalled connections still time out cleanly
+- **Post-Error Follow-Up & Partial Progress Preservation**:
+  - Separated AI request failures from local validation/UI diagnostics so checking Diagnostics never hijacks the Run button
+  - After a failed request, the primary **Run** button remains available for sending a new follow-up message alongside a dedicated **Retry** button for the failed prompt
+  - Mid-run failures and cancellations now commit completed balanced tool turns and preserve `DraftBuffer` edits for seamless follow-up turns
+- **Smooth, Memory-Bounded Scrollable Thinking Card**:
+  - Capped retained thinking text to a rolling 8,000-character tail (~16 KB/session) rendered via 420-char chunked `Label`s with 180ms throttling and viewport culling to prevent GC churn and scroll stutter
+  - Added edge-aware nested scrolling, header-only collapse toggle, and smart auto-scroll that pauses when scrolling up to read earlier reasoning
+- **OpenCode Go, Settings & Session Flow Fixes**:
+  - Updated OpenCode Go default model to `deepseek-v4.1-flash` and attached OpenCode headers to `/models` limit probes
+  - Added safe HTTP status codes to Test Model feedback, fast-failed deterministic DNS/TLS/connect errors, and added `s` unit to the timeout slider
+  - Added `Enter` submission and empty-input guard on the Steer bar, honored steering during repair and final rounds, scoped `Ctrl+Enter` away from the Draft editor, added delete-session confirmation, fixed stale state on session reset/switch and destroyed processors, and fixed non-ASCII custom knowledge filenames

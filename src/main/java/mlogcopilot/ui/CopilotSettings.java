@@ -292,13 +292,20 @@ public final class CopilotSettings{
         if(bytes.length > KnowledgeRepository.MAX_LOCAL_FILE_BYTES){
             return "File exceeds 64 KB limit.";
         }
-        String safe = rawName == null ? "" : rawName.trim().replaceAll("[^A-Za-z0-9._-]+", "-");
-        safe = safe.replaceAll("^[-.]+|[-.]+$", "");
-        if(safe.isEmpty()) safe = "custom-note.md";
-        String lower = safe.toLowerCase(Locale.ROOT);
-        if(!lower.endsWith(".md") && !lower.endsWith(".markdown") && !lower.endsWith(".mlog") && !lower.endsWith(".txt")){
-            safe = safe + ".md";
+        String rawTrimmed = rawName == null ? "" : rawName.trim();
+        String ext = ".md";
+        String rawBase = rawTrimmed;
+        int dot = rawTrimmed.lastIndexOf('.');
+        if(dot >= 0){
+            String candExt = rawTrimmed.substring(dot).toLowerCase(Locale.ROOT);
+            if(".md".equals(candExt) || ".markdown".equals(candExt) || ".mlog".equals(candExt) || ".txt".equals(candExt)){
+                ext = candExt;
+                rawBase = rawTrimmed.substring(0, dot);
+            }
         }
+        String safeBase = rawBase.replaceAll("[^A-Za-z0-9._-]+", "-").replaceAll("^[-.]+|[-.]+$", "");
+        if(safeBase.isEmpty()) safeBase = "custom-note-" + (System.currentTimeMillis() % 100000L);
+        String safe = safeBase + ext;
         String baseUpper = safe.indexOf('.') > 0 ? safe.substring(0, safe.indexOf('.')).toUpperCase(Locale.ROOT) : safe.toUpperCase(Locale.ROOT);
         if(baseUpper.matches("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")){
             safe = "note-" + safe;

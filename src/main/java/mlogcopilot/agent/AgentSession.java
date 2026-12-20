@@ -112,5 +112,7 @@ public final class AgentSession{
         lastPromptTokens = 0;
         lastCompletionTokens = 0;
         lastCachedTokens = 0;
+        contextWindow = 0;
+        checkpoints.clear();
     }
 }

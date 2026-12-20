@@ -198,6 +198,8 @@ final class ContextCompactor{
                     if(raw != null && !raw.trim().isEmpty()){
                         summarized = TextUtil.limit(raw.trim(), MAX_SUMMARY_CHARS);
                     }
+                }catch(java.util.concurrent.CancellationException cancelled){
+                    throw cancelled;
                 }catch(Exception ignored){
                 }
             }

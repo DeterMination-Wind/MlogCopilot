@@ -65,7 +65,10 @@ public final class ModelLimits{
             conn.setConnectTimeout(safeTimeout);
             conn.setReadTimeout(safeTimeout);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "MlogCopilot/0.3.0");
+            conn.setRequestProperty("User-Agent", "MlogCopilot/0.3.1");
+            for(java.util.Map.Entry<String, String> h : SseHttpClient.resolveOpenCodeHeaders(modelsUrl, null).entrySet()){
+                conn.setRequestProperty(h.getKey(), h.getValue());
+            }
             if(apiKey != null && !apiKey.trim().isEmpty()){
                 conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
             }
