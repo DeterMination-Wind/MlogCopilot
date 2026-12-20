@@ -39,6 +39,14 @@ public class Smoke extends ClientLauncher{
         m.invoke(target);
     }
 
+    private static boolean chinese(){
+        return Core.bundle != null && Core.bundle.getLocale().getLanguage().startsWith("zh");
+    }
+
+    private static String text(String zh, String en){
+        return chinese() ? zh : en;
+    }
+
     private static void shot(String name){
         ScreenUtils.saveScreenshot(new Fi(name + ".png"));
         System.out.println("SHOT " + name + " " + Core.graphics.getWidth() + " x " + Core.graphics.getHeight());
@@ -54,12 +62,14 @@ public class Smoke extends ClientLauncher{
                 if(i == 1) allowTools.await();
                 if(i == 2 && !body.contains("message1")) throw new AssertionError("Missing player reply");
                 if(json.get("tools").size < 18 || i > 2) throw new AssertionError("Tool workflow incomplete");
+                String steps = chinese() ? "[\"检查跳转与输出\",\"确认信息板\",\"校验程序\"]" : "[\"Check jumps and outputs\",\"Confirm message board\",\"Validate program\"]";
+                String question = text("要将结果输出到哪一块信息板？", "Which message board should receive the output?");
                 String reply = i == 1 ? """
                     {"choices":[{"message":{"tool_calls":[
-                      {"id":"plan","type":"function","function":{"name":"update_plan","arguments":{"steps":["检查跳转与输出","确认信息板","校验程序"],"completed":1}}},
-                      {"id":"ask","type":"function","function":{"name":"ask_user","arguments":{"question":"要将结果输出到哪一块信息板？","options":["message1","message2"]}}}
+                      {"id":"plan","type":"function","function":{"name":"update_plan","arguments":{"steps":%s,"completed":1}}},
+                      {"id":"ask","type":"function","function":{"name":"ask_user","arguments":{"question":"%s","options":["message1","message2"]}}}
                     ]},"finish_reason":"tool_calls"}]}
-                    """ : "{\"choices\":[{\"message\":{\"content\":\"" + after.replace("\n", "\\n") + "\"},\"finish_reason\":\"stop\"}]}";
+                    """.formatted(steps, question) : "{\"choices\":[{\"message\":{\"content\":\"" + after.replace("\n", "\\n") + "\"},\"finish_reason\":\"stop\"}]}";
                 byte[] out = reply.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, out.length);
@@ -114,7 +124,7 @@ public class Smoke extends ClientLauncher{
                 state = field(dialog, "state");
                 Field f = state.getClass().getDeclaredField("prompt");
                 f.setAccessible(true);
-                f.set(state, "让信息板每秒刷新一次 x 的值。");
+                f.set(state, text("让信息板每秒刷新一次 x 的值。", "Make the message board print the value of x once per second."));
                 call(field(dialog, "view"), "rebuild");
             }
             if((ticks == 86 || ticks == 253 || ticks == 530 || ticks == 685) && Core.scene.getDialog() != null && Core.scene.getDialog().color.a < .99f){
@@ -213,7 +223,7 @@ public class Smoke extends ClientLauncher{
                 state = field(dialog, "state");
                 Field f = state.getClass().getDeclaredField("prompt");
                 f.setAccessible(true);
-                f.set(state, "让信息板每秒刷新一次 x 的值。");
+                f.set(state, text("让信息板每秒刷新一次 x 的值。", "Make the message board print the value of x once per second."));
                 call(field(dialog, "view"), "rebuild");
             }
             if(ticks == 1300){

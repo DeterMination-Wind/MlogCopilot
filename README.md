@@ -95,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
 
 `jarLocalDev` 生成桌面开发包，`deploy` 使用 Android SDK 的 D8 输出含桌面字节码和 classes.dex 的开发包。两者都会覆盖 `../构建/MlogCopilot/MlogCopilot-dev.jar`。需要 Android 字节码时最后运行 deploy。此处的 deploy 仅在本地打包。
 
-冒烟测试需要支持 OpenGL 的桌面环境，在 `build/smoke` 创建隔离的客户端目录及本地模拟模型，加载实际模组，检查编辑器和沙盒地图上的处理器配置入口、HUD 提问、回答回传、预览、确认写入和撤销，截图保存在该目录。模拟模型不会访问真实 API。
+冒烟测试需要支持 OpenGL 的桌面环境，在 `build/smoke` 创建隔离的客户端目录及本地模拟模型，加载实际模组，检查编辑器和沙盒地图上的处理器配置入口、HUD 提问、回答回传、预览、确认写入和撤销，截图保存在该目录。模拟模型不会访问真实 API。加上 `-Language en` 可以切换客户端语言并生成英文界面截图。
 
 ---
 
@@ -107,24 +107,24 @@ Mlog Copilot is an in-game Mlog workbench for Mindustry. Select a processor and 
 
 These screenshots come from the Mindustry v160.1 client running on Windows with the actual MlogCopilot development build loaded. The test placed a micro processor and two message boards in an isolated sandbox. Model replies came from a local test service, while the UI, tool interactions, and processor configuration were executed by the game itself.
 
-![Workbench showing tasks and tool history on the left, with the Mlog before and after applying on the right](docs/screenshots/review.png)
+![Workbench showing tasks and tool history on the left, with the Mlog before and after applying on the right](docs/screenshots/en/review.png)
 
 | Select a processor and enter the workbench from the terminal next to the pencil | Track the task on the map after collapsing the workbench |
 | --- | --- |
-| ![Processor configuration entry point with two connected message boards](docs/screenshots/processor.png) | ![HUD showing the generation phase, elapsed time, tool count, and stop button](docs/screenshots/hud.png) |
+| ![Processor configuration entry point with two connected message boards](docs/screenshots/en/processor.png) | ![HUD showing the generation phase, elapsed time, tool count, and stop button](docs/screenshots/en/hud.png) |
 
 When a program needs an output target, the player can pick a message board directly on the map, type a different answer, or skip the question.
 
-![In-game AskUser card asking the player to choose message1 or message2](docs/screenshots/ask-user.png)
+![In-game AskUser card asking the player to choose message1 or message2](docs/screenshots/en/ask-user.png)
 
 <details>
 <summary>View portrait and short landscape layouts</summary>
 
 | Task page at 390 × 700 | Question card at 390 × 700 |
 | --- | --- |
-| ![Portrait task page and examples](docs/screenshots/portrait.png) | ![Portrait question card with a custom answer](docs/screenshots/portrait-ask.png) |
+| ![Portrait task page and examples](docs/screenshots/en/portrait.png) | ![Portrait question card with a custom answer](docs/screenshots/en/portrait-ask.png) |
 
-![Draft and action bar in a short 680 × 344 landscape layout](docs/screenshots/landscape.png)
+![Draft and action bar in a short 680 × 344 landscape layout](docs/screenshots/en/landscape.png)
 
 </details>
 
@@ -186,4 +186,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/smoke.ps1
 
 `jarLocalDev` builds a desktop development jar, while `deploy` uses D8 from the Android SDK to produce a development jar containing desktop bytecode and `classes.dex`. Both overwrite `../构建/MlogCopilot/MlogCopilot-dev.jar`. Run deploy last when you need Android bytecode. The deploy task here only packages locally.
 
-The smoke test requires a desktop environment with OpenGL support. It creates an isolated client directory and a local mock model in `build/smoke`, loads the actual mod, and checks the processor configuration entry points in the editor and on a sandbox map, HUD questions, answer round-trips, preview, confirmed writes, and undo. Screenshots are saved in that directory. The mock model never contacts the real API.
+The smoke test requires a desktop environment with OpenGL support. It creates an isolated client directory and a local mock model in `build/smoke`, loads the actual mod, and checks the processor configuration entry points in the editor and on a sandbox map, HUD questions, answer round-trips, preview, confirmed writes, and undo. Screenshots are saved in that directory. The mock model never contacts the real API. Add `-Language en` to switch the client language and capture English screenshots. Add `-Language en` to switch the client language and capture English screenshots.
