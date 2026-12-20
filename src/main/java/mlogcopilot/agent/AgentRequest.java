@@ -1,12 +1,13 @@
 package mlogcopilot.agent;
 
+import arc.func.Cons;
 import mlogcopilot.game.GameSnapshot;
 import mlogcopilot.game.GameToolRegistry;
 import mlogcopilot.llm.LlmProvider;
 
 public final class AgentRequest{
     public final AgentTask task;
-    public final java.util.function.Consumer<PlayerQuestion> askPlayer;
+    public final Cons<PlayerQuestion> askPlayer;
     public final boolean streaming;
     public final String prompt;
     public final String currentCode;
@@ -46,7 +47,7 @@ public final class AgentRequest{
     public static Builder builder(){ return new Builder(); }
 
     public static final class Builder{
-        private java.util.function.Consumer<PlayerQuestion> askPlayer;
+        private Cons<PlayerQuestion> askPlayer;
         private boolean streaming = true;
         private AgentTask task = AgentTask.GENERATE;
         private String prompt = "";
@@ -64,7 +65,7 @@ public final class AgentRequest{
         private AgentLimits limits;
         private GameToolRegistry tools;
 
-        public Builder askPlayer(java.util.function.Consumer<PlayerQuestion> value){ askPlayer = value; return this; }
+        public Builder askPlayer(Cons<PlayerQuestion> value){ askPlayer = value; return this; }
         public Builder streaming(boolean value){ streaming = value; return this; }
         public Builder task(AgentTask value){ task = value == null ? AgentTask.GENERATE : value; return this; }
         public Builder prompt(String value){ prompt = value == null ? "" : value; return this; }

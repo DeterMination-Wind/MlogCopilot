@@ -2,9 +2,11 @@ package mlogcopilot.ui;
 
 import arc.Core;
 import arc.graphics.Color;
+import arc.scene.Element;
 import arc.scene.Group;
 import arc.scene.event.Touchable;
 import arc.scene.ui.*;
+import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import mindustry.Vars;
 import mindustry.gen.Icon;
@@ -16,11 +18,12 @@ import static mlogcopilot.ui.Session.*;
 
 /** HUD follows the current game/editor surface without intercepting clicks outside its card. */
 final class CopilotHud{
+    private static final String SUGAR_MOBILE_EDITOR = "logicsugar.assist.ts.ui.TsMobileEditorDialog";
     private final CopilotDialog owner;
     private final Table layer = new Table();
     private PlayerQuestion showing;
     private Session session;
-    private float w, h;
+    private float w, h, topOffset;
     private boolean busy;
     private String answer = "";
 
@@ -29,6 +32,24 @@ final class CopilotHud{
         layer.name = "mlogcopilot-hud";
         layer.setFillParent(true);
         layer.touchable = Touchable.childrenOnly;
+    }
+
+    static boolean isSugarMobileEditor(Dialog modal){
+        return modal != null && SUGAR_MOBILE_EDITOR.equals(modal.getClass().getName());
+    }
+
+    static boolean isSupportedModal(Dialog modal){
+        return modal == null || modal == Vars.ui.logic || modal instanceof Workbench || isSugarMobileEditor(modal);
+    }
+
+    private static float mobileEditorTopOffset(Dialog modal){
+        float inset = 82f;
+        Element notice = modal.find("logicsugar-mobile-notice");
+        if(notice != null && notice.visible){
+            float h = notice.getHeight() > 1f ? notice.getHeight() : notice.getPrefHeight();
+            inset += h / Math.max(0.01f, Scl.scl());
+        }
+        return inset;
     }
 
     void update(){
@@ -45,7 +66,7 @@ final class CopilotHud{
         Dialog modal = Core.scene.getDialog();
         Group parent = modal == null ? Vars.ui.hudGroup : modal;
         if(parent == null) return;
-        if(modal != null && modal != Vars.ui.logic && !(modal instanceof Workbench)){
+        if(!isSupportedModal(modal)){
             if(layer.parent != null) layer.remove();
             return;
         }
@@ -54,11 +75,17 @@ final class CopilotHud{
             parent.addChild(layer);
         }
         float width = Workbench.width(), height = Workbench.height();
-        if(session == s && showing == pending && busy == s.running() && w == width && h == height) return;
+        float desiredTop = 0f;
+        if(height >= 400f){
+            if(parent == Vars.ui.logic) desiredTop = LogicEditorBridge.hudTopOffset(Vars.ui.logic);
+            else if(isSugarMobileEditor(modal)) desiredTop = mobileEditorTopOffset(modal);
+        }
+        if(session == s && showing == pending && busy == s.running() && w == width && h == height && Math.abs(topOffset - desiredTop) <= 1f) return;
         if(showing != pending) answer = "";
         session = s;
         w = width;
         h = height;
+        topOffset = desiredTop;
         showing = pending;
         busy = s.running();
         layer.clearChildren();
@@ -73,7 +100,7 @@ final class CopilotHud{
             ask(card, pending);
             layer.add(card).width(Math.min(400f, space)).maxHeight(Math.max(1f, height - 20f)).padRight(8f);
         }else{
-            if(parent == Vars.ui.logic && height >= 400f) layer.top().marginTop(62f);
+            if(desiredTop > 0f) layer.top().marginTop(desiredTop);
             card.table(head -> {
                 head.button(Icon.terminal, Styles.cleari, owner::reopen).size(38f).tooltip("@mlogcopilot.open");
                 head.label(() -> s.activeTool.isEmpty() ? s.phaseName() : s.activeTool).color(s.failed ? Pal.remove : Pal.accent).ellipsis(true).growX().minWidth(0f);

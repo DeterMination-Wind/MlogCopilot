@@ -136,6 +136,36 @@ class AgentRunnerTest{
         assertTrue(result().success);
     }
 
+    @Test void dsmlLeakedToolCallExecutesAndNeverPollutesCode() throws Exception{
+        AtomicInteger calls = new AtomicInteger();
+        String leaked = "<\uFF5CDSML\uFF5Ccalls>\n" +
+            "<\uFF5CDSML\uFF5Cinvoke name=\"validate_mlog\">\n" +
+            "<\uFF5CDSML\uFF5Cparameter name=\"code\" string=\"true\">set a 1\nend</\uFF5CDSML\uFF5Cparameter>\n" +
+            "</\uFF5CDSML\uFF5Cinvoke>\n" +
+            "</\uFF5CDSML\uFF5Ccalls>";
+        start(AgentRequest.builder().limits(new AgentLimits(2, 1, 2000)).provider(new Provider(){
+            public void stream(LlmRequest request, LlmEventListener listener){
+                if(calls.incrementAndGet() == 1) listener.onEvent(LlmEvent.text(leaked));
+                else listener.onEvent(LlmEvent.text("```mlog\nset a 1\nend\n```"));
+            }
+        }));
+        AgentResult result = result();
+        assertTrue(result.success, result.error);
+        assertEquals("set a 1\nend", result.code);
+        assertEquals(2, calls.get());
+    }
+
+    @Test void dsmlCodeIsSalvagedWhenToolBudgetIsExhausted() throws Exception{
+        String leaked = "<\uFF5CDSML\uFF5Ccalls>\n" +
+            "<\uFF5CDSML\uFF5Cinvoke name=\"validate_mlog\">\n" +
+            "<\uFF5CDSML\uFF5Cparameter name=\"code\" string=\"true\"># params\nset count 6\nend</\uFF5CDSML\uFF5Cparameter>\n" +
+            "</\uFF5CDSML\uFF5Cinvoke>\n" +
+            "</\uFF5CDSML\uFF5Ccalls>";
+        assertEquals("# params\nset count 6\nend", AgentRunner.extractCode(leaked));
+        assertThrows(IllegalStateException.class, () -> AgentRunner.extractCode("--- current\n+++ proposed\n+set a 1\n"));
+        assertThrows(IllegalStateException.class, () -> AgentRunner.extractCode("<\uFF5CDSML\uFF5Ccalls><\uFF5CDSML\uFF5Cinvoke name=\"get_game_context\"></\uFF5CDSML\uFF5Cinvoke></\uFF5CDSML\uFF5Ccalls>"));
+    }
+
     @Test void rejectEmptyAmbiguousAndUnfinishedCandidates(){
         String marker = "\u0060\u0060\u0060";
         assertThrows(IllegalStateException.class, () -> AgentRunner.extractCode(""));

@@ -18,6 +18,7 @@ import mlogcopilot.mcp.AskUserBridge;
 import mlogcopilot.mlog.*;
 import mlogcopilot.util.Hashing;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashSet;
 import static mlogcopilot.ui.Session.*;
 
@@ -62,16 +63,62 @@ public final class CopilotDialog{
     }
 
     private static Object field(LogicDialog value, String name){
+        if(value == null) return null;
+        Object result = readField(LogicDialog.class, value, name);
+        if(result == null && value.getClass() != LogicDialog.class){
+            result = readField(value.getClass(), value, name);
+        }
+        return result;
+    }
+
+    private static Object readField(Class<?> owner, LogicDialog value, String name){
         try{
-            Field field = LogicDialog.class.getDeclaredField(name);
+            Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
             return field.get(value);
         }catch(ReflectiveOperationException | RuntimeException ignored){ return null; }
     }
 
+    static boolean isSugarCodeMode(LogicDialog logic){
+        if(logic == null) return false;
+        try{
+            Method method = logic.getClass().getMethod("getEditorMode");
+            Object mode = method.invoke(logic);
+            return mode != null && "CODE".equals(mode.toString());
+        }catch(ReflectiveOperationException | RuntimeException ignored){
+            return false;
+        }
+    }
+
+    private static void dismissSugarMobileIme(){
+        try{
+            Class<?> bridgeClass = Class.forName("logicsugar.assist.ts.ui.MobileImeBridge");
+            Object instance = bridgeClass.getMethod("get").invoke(null);
+            if(instance != null){
+                bridgeClass.getMethod("dismissKeyboard").invoke(instance);
+            }
+        }catch(Throwable ignored){
+        }
+    }
+
     private void select(LogicBuild build, LogicDialog logic){
-        boolean same = processor == build && editor == logic && !detached;
-        if(same && (state.running() || !state.base.equals(state.code) || state.base.equals(readTarget()))){
+        boolean sameProcessor = build != null && processor == build;
+        boolean sameEditor = build == null && processor == null && editor == logic && !detached;
+        if(sameProcessor || sameEditor){
+            editor = logic;
+            detached = false;
+            privileged = logic != null ? Boolean.TRUE.equals(field(logic, "privileged")) :
+                build != null && build.block != null && build.block.privileged;
+            String latest = readTarget();
+            if(state.running() || !state.base.equals(state.code) || state.base.equals(latest)){
+                reopen();
+                return;
+            }
+            // Same processor whose code changed externally while no draft edits exist:
+            // refresh base/code in place without wiping prompt, report, or logs.
+            state.base = state.code = latest;
+            state.undo = null;
+            state.diagnostic = "";
             reopen();
             return;
         }
@@ -98,7 +145,7 @@ public final class CopilotDialog{
         if(editor != value) return;
         editor = null;
         // A reused LogicDialog may already refer to another target. Never write to it after dismissal.
-        detached = processor == null || !processor.isValid() || !state.base.equals(processor.code);
+        detached = processor == null || !processor.isValid();
     }
 
     String target(){
@@ -108,7 +155,10 @@ public final class CopilotDialog{
     }
 
     private String readTarget(){
-        if(editor != null) return editor.canvas.save();
+        if(editor != null && editor.isShown()){
+            String saved = editor.canvas.save();
+            if(saved != null) return saved;
+        }
         return processor == null || processor.code == null ? "" : processor.code;
     }
 
@@ -117,6 +167,7 @@ public final class CopilotDialog{
     }
 
     void reopen(){
+        dismissSugarMobileIme();
         view.rebuild();
         if(!view.isShown()) view.show();
         if(!state.running()) state.notice = false;
@@ -212,6 +263,10 @@ public final class CopilotDialog{
 
     void apply(){
         if(state.running() || !writable()) return;
+        if(editor != null && editor.isShown() && isSugarCodeMode(editor)){
+            error(tr("sugar-code-mode"));
+            return;
+        }
         if(!check()){ view.select(3); return; }
         Session s = state;
         String code = s.code, base = s.base;
@@ -225,18 +280,29 @@ public final class CopilotDialog{
     }
 
     private void write(String code, boolean restoring){
+        if(editor != null && editor.isShown() && isSugarCodeMode(editor)){
+            error(tr("sugar-code-mode"));
+            return;
+        }
         if(!writable() || !readTarget().equals(state.base)){
             error(tr("stale"));
             return;
         }
         String previous = state.base;
         boolean pending = false;
-        if(editor != null){
+        if(editor != null && editor.isShown()){
             try{
                 editor.canvas.load(code);
-                state.base = editor.canvas.save();
+                String saved = editor.canvas.save();
+                if(!code.trim().isEmpty() && (saved == null || saved.trim().isEmpty())){
+                    throw new IllegalStateException("Editor canvas cleared unexpectedly");
+                }
+                state.base = saved == null ? "" : saved;
             }catch(RuntimeException ex){
-                editor.canvas.load(previous);
+                try{
+                    editor.canvas.load(previous);
+                }catch(RuntimeException ignored){
+                }
                 error(ex.getMessage());
                 return;
             }
@@ -250,7 +316,7 @@ public final class CopilotDialog{
         state.undo = restoring || pending ? null : previous;
         state.failed = false;
         state.diagnostic = "";
-        state.status = tr(pending ? "pending" : restoring ? (editor != null ? "status.editor-restored" : "status.restored") : editor != null ? "status.editor-applied" : "applied");
+        state.status = tr(pending ? "pending" : restoring ? (editor != null && editor.isShown() ? "status.editor-restored" : "status.restored") : editor != null && editor.isShown() ? "status.editor-applied" : "applied");
         view.select(1);
     }
 

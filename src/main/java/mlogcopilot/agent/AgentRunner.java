@@ -9,9 +9,21 @@ import mlogcopilot.util.TextUtil;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** A single, cancellable workflow. Only the final model turn can produce a proposal. */
 public final class AgentRunner{
+    private static final Pattern DSML_TAG = Pattern.compile("<\\s*/?\\s*[｜|]DSML[｜|][^>]*>");
+    private static final Pattern DSML_TRUNCATED_TAG = Pattern.compile("<\\s*/?\\s*[｜|]DSML[｜|][^>]*$");
+    private static final Pattern DSML_CALLS_BLOCK = Pattern.compile("<\\s*[｜|]DSML[｜|]calls\\s*>[\\s\\S]*?(?:</\\s*[｜|]DSML[｜|]calls\\s*>|$)");
+    private static final Pattern DSML_INVOKE = Pattern.compile(
+        "<\\s*[｜|]DSML[｜|]invoke\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)(?:</\\s*[｜|]DSML[｜|]invoke\\s*>|(?=<\\s*[｜|]DSML[｜|]invoke\\b)|</\\s*[｜|]DSML[｜|]calls\\s*>|$)"
+    );
+    private static final Pattern DSML_PARAM = Pattern.compile(
+        "<\\s*[｜|]DSML[｜|]parameter\\s+name=\"([^\"]+)\"([^>]*)>([\\s\\S]*?)(?:</\\s*[｜|]DSML[｜|]parameter\\s*>|(?=<\\s*[｜|]DSML[｜|]parameter\\b)|</\\s*[｜|]DSML[｜|]invoke\\s*>|$)"
+    );
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> daemon(r, "MlogCopilot-agent"));
     private final ScheduledExecutorService clock = Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "MlogCopilot-timeout"));
 
@@ -71,7 +83,7 @@ public final class AgentRunner{
             this.cancelled = cancelled;
             tools = WorkflowTools.create(request.tools, request.askPlayer == null ? null : question -> {
                 phase(AgentPhase.WAITING, question.question, progress);
-                request.askPlayer.accept(question);
+                request.askPlayer.get(question);
             }, plan -> phase(AgentPhase.PLAN, plan, progress));
         }
 
@@ -96,9 +108,8 @@ public final class AgentRunner{
                 else builder.followUp("Tool budget exhausted. Give the final answer now without more tools.");
                 List<LlmEvent> batch = new ArrayList<>();
                 answer = stream(builder.build(), batch);
-                if(batch.isEmpty()){
-                    LlmEvent fallback = fallback(answer, tools, round);
-                    if(fallback != null) batch.add(fallback);
+                if(batch.isEmpty() && allowTools){
+                    batch.addAll(fallbackCalls(answer, tools, round));
                 }
                 if(batch.isEmpty()) break;
                 if(!allowTools || batch.size() > 12 || calls + batch.size() > 64)
@@ -120,7 +131,7 @@ public final class AgentRunner{
                 history.add(new LlmTurn(answer, batch, outputs));
             }
             if(answer.trim().isEmpty()) throw new IllegalStateException("Empty model response");
-            if(request.task == AgentTask.ANALYZE_BUG) return AgentResult.analysis(request.currentCode, answer.trim());
+            if(request.task == AgentTask.ANALYZE_BUG) return AgentResult.analysis(request.currentCode, stripDsml(answer).trim());
 
             String code = extractCode(answer);
             for(int repairs = 0; ; repairs++){
@@ -236,7 +247,16 @@ public final class AgentRunner{
     }
 
     static String extractCode(String answer){
-        String text = answer.trim();
+        String text = answer == null ? "" : answer.trim();
+        if(containsDsml(text)){
+            String stripped = stripDsml(text).trim();
+            if(!stripped.isEmpty()){
+                text = stripped;
+            }else{
+                String salvaged = extractDsmlCode(text);
+                text = salvaged == null ? "" : salvaged;
+            }
+        }
         if(text.startsWith("{")){
             JsonValue json = JsonSupport.parse(text);
             text = JsonSupport.string(json, "code", JsonSupport.string(json, "replacement")).trim();
@@ -249,21 +269,99 @@ public final class AgentRunner{
             if(end < 0 || text.indexOf(fence, end + 3) >= 0) throw new IllegalStateException("Expected one complete Mlog block");
             text = text.substring(line + 1, end).trim();
         }
+        if(containsDsml(text)) throw new IllegalStateException("Model returned raw tool-call markup instead of Mlog");
+        if(text.startsWith("--- current\n+++ proposed\n") || text.startsWith("--- current\r\n+++ proposed\r\n")){
+            throw new IllegalStateException("Expected complete Mlog code, not a unified diff");
+        }
         if(text.isEmpty()) throw new IllegalStateException("No candidate code returned");
         return text;
     }
 
-    private static LlmEvent fallback(String text, GameToolRegistry tools, int round){
+    static List<LlmEvent> fallbackCalls(String text, GameToolRegistry tools, int round){
+        List<LlmEvent> found = new ArrayList<>();
+        if(text == null || text.trim().isEmpty()) return found;
+        if(containsDsml(text)){
+            Matcher invokeMatcher = DSML_INVOKE.matcher(text);
+            int idx = 0;
+            while(invokeMatcher.find()){
+                String name = invokeMatcher.group(1).trim();
+                if(tools.get(name) == null) continue;
+                String body = invokeMatcher.group(2);
+                String argsJson = parseDsmlParameters(body);
+                found.add(LlmEvent.toolCall("dsml_" + round + "_" + idx++, name, argsJson));
+            }
+            if(!found.isEmpty()) return found;
+        }
         try{
             String raw = TextUtil.stripCodeFence(text);
-            if(!raw.startsWith("{")) return null;
+            if(!raw.startsWith("{")) return found;
             JsonValue json = JsonSupport.parse(raw);
             String name = JsonSupport.string(json, "tool", JsonSupport.string(json, "name"));
-            if(tools.get(name) == null) return null;
+            if(tools.get(name) == null) return found;
             JsonValue args = json.get("arguments");
-            return LlmEvent.toolCall("fallback_" + round, name, args == null ? "{}" : JsonSupport.json(args));
+            found.add(LlmEvent.toolCall("fallback_" + round, name, args == null ? "{}" : JsonSupport.json(args)));
         }catch(RuntimeException ignored){
-            return null;
+        }
+        return found;
+    }
+
+    private static boolean containsDsml(String text){
+        return text != null && (text.contains("｜DSML｜") || text.contains("|DSML|"));
+    }
+
+    private static String stripDsml(String text){
+        if(!containsDsml(text)) return text;
+        String cleaned = DSML_CALLS_BLOCK.matcher(text).replaceAll("");
+        cleaned = DSML_TAG.matcher(cleaned).replaceAll("");
+        return DSML_TRUNCATED_TAG.matcher(cleaned).replaceAll("");
+    }
+
+    private static String extractDsmlCode(String text){
+        Matcher invokeMatcher = DSML_INVOKE.matcher(text);
+        String candidate = null;
+        while(invokeMatcher.find()){
+            String body = invokeMatcher.group(2);
+            Matcher paramMatcher = DSML_PARAM.matcher(body);
+            while(paramMatcher.find()){
+                String paramName = paramMatcher.group(1).trim();
+                if("code".equals(paramName) || "replacement".equals(paramName)){
+                    String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(paramMatcher.group(3)).replaceAll("")).replaceAll("").trim();
+                    if(!value.isEmpty()) candidate = value;
+                }
+            }
+        }
+        return candidate;
+    }
+
+    private static String parseDsmlParameters(String body){
+        StringBuilder json = new StringBuilder("{");
+        Matcher paramMatcher = DSML_PARAM.matcher(body);
+        boolean first = true;
+        while(paramMatcher.find()){
+            String name = paramMatcher.group(1).trim();
+            String attrs = paramMatcher.group(2);
+            String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(paramMatcher.group(3)).replaceAll("")).replaceAll("");
+            if(!first) json.append(',');
+            first = false;
+            OpenAIJson.quote(json, name);
+            json.append(':');
+            boolean nonString = attrs != null && attrs.contains("string=\"false\"");
+            String trimmed = value.trim();
+            if(nonString && !trimmed.isEmpty() && isValidJsonLiteral(trimmed)){
+                json.append(trimmed);
+            }else{
+                OpenAIJson.quote(json, value);
+            }
+        }
+        return json.append('}').toString();
+    }
+
+    private static boolean isValidJsonLiteral(String value){
+        try{
+            JsonSupport.parse(value);
+            return true;
+        }catch(RuntimeException ignored){
+            return false;
         }
     }
 }

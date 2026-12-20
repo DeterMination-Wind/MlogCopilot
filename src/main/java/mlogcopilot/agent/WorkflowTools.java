@@ -1,14 +1,14 @@
 package mlogcopilot.agent;
 
+import arc.func.Cons;
+import arc.func.Func;
 import arc.util.serialization.JsonValue;
 import mlogcopilot.game.*;
 import mlogcopilot.llm.JsonSupport;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 /** Per-run tools. No mutable session state is installed on a shared registry. */
 final class WorkflowTools{
-    static GameToolRegistry create(GameToolRegistry base, Consumer<PlayerQuestion> ask, Consumer<String> plan){
+    static GameToolRegistry create(GameToolRegistry base, Cons<PlayerQuestion> ask, Cons<String> plan){
         GameToolRegistry tools = new GameToolRegistry();
         tools.registerAll(base.all());
         if(ask != null){
@@ -17,7 +17,7 @@ final class WorkflowTools{
                 "{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"maxLength\":400},\"options\":{\"type\":\"array\",\"maxItems\":5,\"items\":{\"type\":\"string\",\"maxLength\":80}}},\"required\":[\"question\"]}",
                 args -> {
                     PlayerQuestion question = new PlayerQuestion(args, false);
-                    ask.accept(question);
+                    ask.get(question);
                     try{
                         return question.await(300_000L);
                     }catch(InterruptedException error){
@@ -44,7 +44,7 @@ final class WorkflowTools{
                     lines.append('\n').append(i < done ? "+ " : i == done ? "> " : "- ").append(step.asString().replace('\n',' '));
                     i++;
                 }
-                plan.accept(lines.toString());
+                plan.get(lines.toString());
                 JsonValue result = JsonSupport.object();
                 JsonSupport.put(result, "completed", done);
                 return ToolResult.ok(result);
@@ -54,8 +54,8 @@ final class WorkflowTools{
 
     private static final class Tool implements GameTool{
         private final String name, description, schema;
-        private final Function<JsonValue, ToolResult> execute;
-        Tool(String name, String description, String schema, Function<JsonValue, ToolResult> execute){
+        private final Func<JsonValue, ToolResult> execute;
+        Tool(String name, String description, String schema, Func<JsonValue, ToolResult> execute){
             this.name = name;
             this.description = description;
             this.schema = schema;
@@ -64,6 +64,6 @@ final class WorkflowTools{
         public String name(){ return name; }
         public String description(){ return description; }
         public JsonValue schema(){ return JsonSupport.parse(schema); }
-        public ToolResult execute(GameSnapshot snapshot, JsonValue args){ return execute.apply(args); }
+        public ToolResult execute(GameSnapshot snapshot, JsonValue args){ return execute.get(args); }
     }
 }

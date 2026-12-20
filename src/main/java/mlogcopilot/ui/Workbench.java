@@ -52,6 +52,11 @@ final class Workbench extends BaseDialog{
         return (width >= 860f ? 1 : 0) | (height < 510f ? 2 : 0) | (width < 430f ? 4 : 0);
     }
 
+    static String clipboardPayload(int page, String code, String diagnostic){
+        if(page == 3 && diagnostic != null && !diagnostic.isEmpty()) return diagnostic;
+        return code == null ? "" : code.replace("\r\n", "\n").replace('\r', '\n');
+    }
+
     void select(int index){
         tab = index;
         if(isShown()) rebuild();
@@ -204,7 +209,7 @@ final class Workbench extends BaseDialog{
             float size = low || narrow ? 36f : 44f;
 
             actions.button(Icon.copy, Styles.cleari, () -> {
-                Core.app.setClipboardText(page == 2 ? diff : page == 3 ? s.diagnostic : s.code);
+                Core.app.setClipboardText(clipboardPayload(page, s.code, s.diagnostic));
                 s.status = tr("copied");
             }).size(size).tooltip("@copy");
             actions.button(Icon.refresh, Styles.cleari, owner::restore)

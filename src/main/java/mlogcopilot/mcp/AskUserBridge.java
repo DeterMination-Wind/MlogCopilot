@@ -1,5 +1,6 @@
 package mlogcopilot.mcp;
 
+import arc.func.Cons;
 import arc.util.serialization.JsonValue;
 import mlogcopilot.agent.PlayerQuestion;
 import mlogcopilot.game.ToolResult;
@@ -8,17 +9,16 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 /** Optional local transport for tools/ask-user.mjs. Its only capability is asking a question. */
 public final class AskUserBridge implements AutoCloseable{
-    private final Consumer<PlayerQuestion> dispatch;
+    private final Cons<PlayerQuestion> dispatch;
     private final ServerSocket server;
     private final Thread worker;
     private final String token = UUID.randomUUID().toString();
     private volatile PlayerQuestion current;
 
-    public AskUserBridge(Consumer<PlayerQuestion> dispatch) throws IOException{
+    public AskUserBridge(Cons<PlayerQuestion> dispatch) throws IOException{
         this.dispatch = dispatch;
         server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
         worker = new Thread(this::listen, "MlogCopilot-AskUser");
@@ -47,7 +47,7 @@ public final class AskUserBridge implements AutoCloseable{
                     JsonValue args = JsonSupport.parse(line.substring(token.length() + 1));
                     current = new PlayerQuestion(args, true);
                     if(server.isClosed()) return;
-                    dispatch.accept(current);
+                    dispatch.get(current);
                     socket.setSoTimeout(250);
                     long start = System.nanoTime();
                     while(current.pending() && !server.isClosed() && System.nanoTime() - start < 300_000_000_000L){

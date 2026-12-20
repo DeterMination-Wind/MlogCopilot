@@ -10,6 +10,13 @@ class WorkbenchTest{
         assertEquals("--- current\n+++ proposed\n+end\n", DiffUtil.unified("", "end"));
     }
 
+    @Test void clipboardCopiesCleanCodeOnDraftAndDiffTabs(){
+        assertEquals("set x 1\nend", Workbench.clipboardPayload(1, "set x 1\r\nend", "ERROR"));
+        assertEquals("set x 1\nend", Workbench.clipboardPayload(2, "set x 1\r\nend", "ERROR"));
+        assertEquals("ERROR", Workbench.clipboardPayload(3, "set x 1\nend", "ERROR"));
+        assertEquals("set x 1\nend", Workbench.clipboardPayload(3, "set x 1\nend", ""));
+    }
+
     @Test void reflowUsesLogicalWidthAndHeight(){
         assertEquals(1, Workbench.layout(1280, 768));
         assertEquals(4, Workbench.layout(375, 800));
