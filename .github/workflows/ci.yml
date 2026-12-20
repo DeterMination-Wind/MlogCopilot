@@ -21,6 +21,11 @@ jobs:
       - name: Check out MlogCopilot
         uses: actions/checkout@v4
 
+      - name: Check out upstream Mindcode docs (shallow sparse submodule)
+        run: |
+          git submodule update --init --depth 1 external/mindcode
+          git -C external/mindcode sparse-checkout set --cone doc/syntax
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -60,6 +65,10 @@ jobs:
           test -s build/libs/MlogCopilot.jar
           jar tf build/libs/MlogCopilot.jar | grep -q '^classes\.dex$'
           jar tf build/libs/MlogCopilot.jar | grep -q '^mod\.json$'
+          jar tf build/libs/MlogCopilot.jar | grep -q '^knowledge/mindcode/MINDUSTRY-TIPS-N-TRICKS\.markdown$'
+          jar tf build/libs/MlogCopilot.jar | grep -q '^knowledge/mindcode/MINDUSTRY-8\.markdown$'
+          jar tf build/libs/MlogCopilot.jar | grep -q '^knowledge/mindcode/BEST-PRACTICES\.markdown$'
+          jar tf build/libs/MlogCopilot.jar | grep -q '^knowledge/mindcode/FUNCTIONS-82\.markdown$'
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4

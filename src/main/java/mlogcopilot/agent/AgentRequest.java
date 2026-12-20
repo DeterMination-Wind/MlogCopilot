@@ -3,7 +3,13 @@ package mlogcopilot.agent;
 import arc.func.Cons;
 import mlogcopilot.game.GameSnapshot;
 import mlogcopilot.game.GameToolRegistry;
+import mlogcopilot.knowledge.KnowledgeRepository;
 import mlogcopilot.llm.LlmProvider;
+import mlogcopilot.mlog.SugarBridge;
+
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public final class AgentRequest{
     public final AgentTask task;
@@ -23,6 +29,9 @@ public final class AgentRequest{
     public final String reasoningEffort;
     public final AgentLimits limits;
     public final GameToolRegistry tools;
+    public final KnowledgeRepository knowledgeRepository;
+    public final Set<String> enabledKnowledgePacks;
+    public final boolean preferLogicSugar;
 
     private AgentRequest(Builder builder){
         task = builder.task;
@@ -42,6 +51,13 @@ public final class AgentRequest{
         reasoningEffort = builder.reasoningEffort;
         limits = builder.limits == null ? AgentLimits.defaults() : builder.limits;
         tools = builder.tools == null ? new GameToolRegistry() : builder.tools;
+        knowledgeRepository = builder.knowledgeRepository == null ? KnowledgeRepository.getDefault() : builder.knowledgeRepository;
+        boolean sugarAvailable = builder.preferLogicSugar != null ? builder.preferLogicSugar.booleanValue() : SugarBridge.isAvailable();
+        Set<String> packs = builder.enabledKnowledgePacks == null
+            ? knowledgeRepository.defaultEnabledPackIds(sugarAvailable)
+            : new LinkedHashSet<>(builder.enabledKnowledgePacks);
+        enabledKnowledgePacks = Collections.unmodifiableSet(packs);
+        preferLogicSugar = sugarAvailable && enabledKnowledgePacks.contains(KnowledgeRepository.PACK_LOGICSUGAR_BLOCKS);
     }
 
     public static Builder builder(){ return new Builder(); }
@@ -64,6 +80,9 @@ public final class AgentRequest{
         private String reasoningEffort = "auto";
         private AgentLimits limits;
         private GameToolRegistry tools;
+        private KnowledgeRepository knowledgeRepository;
+        private Set<String> enabledKnowledgePacks;
+        private Boolean preferLogicSugar;
 
         public Builder askPlayer(Cons<PlayerQuestion> value){ askPlayer = value; return this; }
         public Builder streaming(boolean value){ streaming = value; return this; }
@@ -82,6 +101,9 @@ public final class AgentRequest{
         public Builder reasoningEffort(String value){ reasoningEffort = value == null || value.length() == 0 ? "auto" : value; return this; }
         public Builder limits(AgentLimits value){ limits = value; return this; }
         public Builder tools(GameToolRegistry value){ tools = value; return this; }
+        public Builder knowledgeRepository(KnowledgeRepository value){ knowledgeRepository = value; return this; }
+        public Builder enabledKnowledgePacks(Set<String> value){ enabledKnowledgePacks = value; return this; }
+        public Builder preferLogicSugar(Boolean value){ preferLogicSugar = value; return this; }
         public AgentRequest build(){ return new AgentRequest(this); }
     }
 }

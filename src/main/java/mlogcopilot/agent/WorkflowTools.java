@@ -4,11 +4,17 @@ import arc.func.Cons;
 import arc.func.Func;
 import arc.util.serialization.JsonValue;
 import mlogcopilot.game.*;
+import mlogcopilot.knowledge.KnowledgeRepository;
 import mlogcopilot.llm.JsonSupport;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** Per-run tools. No mutable session state is installed on a shared registry. */
 final class WorkflowTools{
-    static GameToolRegistry create(GameToolRegistry base, Cons<PlayerQuestion> ask, Cons<String> plan){
+    static GameToolRegistry create(GameToolRegistry base, Cons<PlayerQuestion> ask, Cons<String> plan,
+                                   KnowledgeRepository knowledge, Set<String> enabledPacks, boolean privileged){
         GameToolRegistry tools = new GameToolRegistry();
         tools.registerAll(base.all());
         if(ask != null){
@@ -49,7 +55,63 @@ final class WorkflowTools{
                 JsonSupport.put(result, "completed", done);
                 return ToolResult.ok(result);
             }));
+
+        if(knowledge != null && enabledPacks != null && !enabledPacks.isEmpty()){
+            tools.register(new Tool("search_knowledge",
+                "Search enabled Mlog/LogicSugar/Mindcode knowledge packs by keyword. Returns ranked pack/entry handles and snippets.",
+                "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"maxLength\":200},\"pack\":{\"type\":\"string\",\"maxLength\":64},\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"query\"]}",
+                args -> {
+                    String query = JsonSupport.string(args, "query", "").trim();
+                    if(query.isEmpty()) return ToolResult.error("Missing non-empty query");
+                    String pack = JsonSupport.string(args, "pack", "");
+                    int offset = intArg(args, "offset", 0);
+                    Map<String, Object> result = knowledge.search(enabledPacks, privileged, query, pack, offset);
+                    return ToolResult.ok(toJson(result));
+                }));
+            tools.register(new Tool("read_knowledge_entry",
+                "Read a specific knowledge entry by pack and entry id (paginated in 4000-char chunks via offset).",
+                "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\",\"maxLength\":64},\"entry\":{\"type\":\"string\",\"maxLength\":80},\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"pack\",\"entry\"]}",
+                args -> {
+                    String pack = JsonSupport.string(args, "pack", "").trim();
+                    String entry = JsonSupport.string(args, "entry", "").trim();
+                    int offset = intArg(args, "offset", 0);
+                    Map<String, Object> result = knowledge.readEntry(enabledPacks, privileged, pack, entry, offset);
+                    if(result.containsKey("error")) return ToolResult.error(String.valueOf(result.get("error")));
+                    return ToolResult.ok(toJson(result));
+                }));
+        }
         return tools;
+    }
+
+    private static int intArg(JsonValue args, String name, int fallback){
+        JsonValue child = JsonSupport.child(args, name);
+        return child != null && child.isNumber() ? child.asInt() : fallback;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static JsonValue toJson(Object value){
+        if(value == null) return new JsonValue(JsonValue.ValueType.nullValue);
+        if(value instanceof JsonValue) return (JsonValue)value;
+        if(value instanceof String) return new JsonValue((String)value);
+        if(value instanceof Boolean) return new JsonValue(((Boolean)value).booleanValue());
+        if(value instanceof Integer || value instanceof Long) return new JsonValue(((Number)value).longValue());
+        if(value instanceof Number) return new JsonValue(((Number)value).doubleValue());
+        if(value instanceof Map){
+            JsonValue obj = JsonSupport.object();
+            for(Map.Entry<?, ?> entry : ((Map<?, ?>)value).entrySet()){
+                JsonSupport.put(obj, String.valueOf(entry.getKey()), toJson(entry.getValue()));
+            }
+            return obj;
+        }
+        if(value instanceof List){
+            JsonValue arr = JsonSupport.array();
+            for(Object item : (List<?>)value){
+                arr.addChild(toJson(item));
+                arr.size++;
+            }
+            return arr;
+        }
+        return new JsonValue(String.valueOf(value));
     }
 
     private static final class Tool implements GameTool{

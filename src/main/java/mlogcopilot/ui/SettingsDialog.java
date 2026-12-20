@@ -6,6 +6,7 @@ import arc.scene.ui.CheckBox;
 import arc.scene.ui.Label;
 import arc.scene.ui.Slider;
 import arc.scene.ui.TextButton;
+import arc.scene.ui.TextArea;
 import arc.scene.ui.TextField;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
@@ -14,15 +15,22 @@ import mindustry.graphics.Pal;
 import mindustry.ui.Styles;
 import mindustry.ui.dialogs.BaseDialog;
 import mlogcopilot.agent.AgentLimits;
+import mlogcopilot.knowledge.KnowledgePack;
+import mlogcopilot.knowledge.KnowledgeRepository;
 import mlogcopilot.llm.LlmProvider;
 import mlogcopilot.llm.LlmRequest;
+import mlogcopilot.mlog.SugarBridge;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Edits a draft. Closing or changing the screen size never writes a partial configuration. */
 public final class SettingsDialog{
     private final BaseDialog dialog = new BaseDialog("@mlogcopilot.settings");
-    private final Table body = new Table(), connection = panel(), agent = panel();
+    private final Table body = new Table(), connection = panel(), agent = panel(), knowledge = panel();
+    private final Set<String> selectedPacks = new LinkedHashSet<>(CopilotSettings.enabledKnowledgePacks(SugarBridge.isAvailable()));
+    private Label knowledgeSummary;
     private final TextField endpoint = new TextField(CopilotSettings.endpoint());
     private final TextField model = new TextField(CopilotSettings.model());
     private final TextField token = new TextField(CopilotSettings.apiKey());
@@ -45,6 +53,7 @@ public final class SettingsDialog{
     private SettingsDialog(){
         buildConnection();
         buildAgent();
+        buildKnowledge();
         dialog.cont.pane(Styles.smallPane, body).grow().minSize(0).maxWidth(920f).get().setScrollingDisabled(true, false);
         dialog.resized(true, this::layout);
         dialog.buttons.add(feedback).wrap().growX().minWidth(0).maxWidth(800f).colspan(2).row();
@@ -74,6 +83,9 @@ public final class SettingsDialog{
         body.add(connection).top().growX().minWidth(0).maxWidth(wide ? 450f : 520f).uniformX().pad(4);
         if(!wide) body.row();
         body.add(agent).top().growX().minWidth(0).maxWidth(wide ? 450f : 520f).uniformX().pad(4);
+        body.row();
+        buildKnowledge();
+        body.add(knowledge).top().growX().minWidth(0).maxWidth(wide ? 908f : 520f).colspan(wide ? 2 : 1).pad(4);
     }
 
     private void buildConnection(){
@@ -186,6 +198,96 @@ public final class SettingsDialog{
         }).minHeight(44).row();
     }
 
+
+    private void buildKnowledge(){
+        knowledge.clearChildren();
+        heading(knowledge, "knowledge");
+        knowledgeSummary = knowledge.add("").color(Pal.accent).left().wrap().growX().minWidth(0).padBottom(6f).get();
+        knowledge.row();
+        if(SugarBridge.isAvailable()){
+            knowledge.labelWrap("@mlogcopilot.kb.sugar-detected").color(Color.valueOf("81c784")).row();
+        }
+        KnowledgeRepository repo = KnowledgeRepository.getDefault();
+        for(KnowledgePack pack : repo.packs()){
+            String title = Core.bundle != null ? Core.bundle.get(pack.titleKey, pack.fallbackTitle) : pack.fallbackTitle;
+            String desc = Core.bundle != null ? Core.bundle.get(pack.descKey, pack.fallbackDesc) : pack.fallbackDesc;
+            int tokens = pack.estimatedIndexTokens(false);
+            String label = title + " (" + pack.entries.size() + " | ~" + tokens + " tok)";
+            CheckBox box = new CheckBox(label);
+            box.setChecked(selectedPacks.contains(pack.id));
+            box.getLabelCell().growX().minWidth(0).wrap();
+            box.changed(() -> {
+                if(box.isChecked()) selectedPacks.add(pack.id);
+                else selectedPacks.remove(pack.id);
+                updateKnowledgeSummary();
+                edited();
+            });
+            knowledge.add(box).growX().minWidth(0).minHeight(38).left().row();
+            knowledge.labelWrap(desc).color(Color.lightGray).padLeft(24f).padBottom(6f).row();
+        }
+        Table actions = knowledge.table().padTop(6f).get();
+        knowledge.row();
+        actions.defaults().height(42f).growX().minWidth(0).pad(2f);
+        actions.button("@mlogcopilot.kb.refresh", Styles.grayt, () -> {
+            KnowledgeRepository.getDefault().reload();
+            buildKnowledge();
+        });
+        if(!wide) actions.row();
+        actions.button("@mlogcopilot.kb.import", Styles.flatBordert, this::showImportDialog);
+        if(!wide) actions.row();
+        actions.button("@mlogcopilot.kb.reset", Styles.grayt, () -> {
+            selectedPacks.clear();
+            selectedPacks.addAll(KnowledgeRepository.getDefault().defaultEnabledPackIds(SugarBridge.isAvailable()));
+            buildKnowledge();
+            edited();
+        });
+        updateKnowledgeSummary();
+    }
+
+    private void updateKnowledgeSummary(){
+        if(knowledgeSummary == null) return;
+        KnowledgeRepository repo = KnowledgeRepository.getDefault();
+        int activeCount = 0;
+        for(KnowledgePack pack : repo.packs()){
+            if(selectedPacks.contains(pack.id) && !pack.entries.isEmpty()) activeCount++;
+        }
+        int total = repo.estimateTotalIndexTokens(selectedPacks, false);
+        String template = Core.bundle != null
+            ? Core.bundle.get("mlogcopilot.kb.summary", "Enabled packs: {0} | Estimated index: ~{1} tokens")
+            : "Enabled packs: {0} | Estimated index: ~{1} tokens";
+        knowledgeSummary.setText(template.replace("{0}", String.valueOf(activeCount)).replace("{1}", String.valueOf(total)));
+    }
+
+    private void showImportDialog(){
+        BaseDialog modal = new BaseDialog("@mlogcopilot.kb.import-title");
+        TextField nameField = new TextField("my-guide.md");
+        TextArea contentArea = new TextArea("");
+        Label status = new Label("");
+        modal.cont.pane(Styles.smallPane, t -> {
+            t.defaults().growX().minWidth(0).pad(4f);
+            t.add("@mlogcopilot.kb.import-name").left().row();
+            t.add(nameField).height(44f).row();
+            t.add("@mlogcopilot.kb.import-content").left().row();
+            t.add(contentArea).height(240f).row();
+            t.add(status).color(Pal.remove).wrap().row();
+        }).grow().maxWidth(600f).minSize(0).get().setScrollingDisabled(true, false);
+        modal.buttons.defaults().growX().minWidth(0).maxWidth(180f).height(46f);
+        modal.buttons.button("@mlogcopilot.cancel", Styles.grayt, modal::hide);
+        modal.buttons.button("@mlogcopilot.setup.save", Styles.flatBordert, () -> {
+            String err = CopilotSettings.importCustomKnowledge(nameField.getText(), contentArea.getText());
+            if(!err.isEmpty()){
+                status.setText(err);
+                return;
+            }
+            selectedPacks.add(KnowledgeRepository.PACK_CUSTOM_LOCAL);
+            modal.hide();
+            buildKnowledge();
+            edited();
+        });
+        modal.addCloseListener();
+        modal.show();
+    }
+
     private static void heading(Table table, String key){
         table.add("@mlogcopilot.setup." + key, Styles.outlineLabel).color(Pal.accent).left().padBottom(10f).row();
     }
@@ -243,6 +345,7 @@ public final class SettingsDialog{
         CopilotSettings.saveTemperatureTenths((int)temperature.getValue());
         CopilotSettings.setThinkingEnabled(thinking.isChecked());
         CopilotSettings.setReasoningEffort(effort);
+        CopilotSettings.saveKnowledgePacks(selectedPacks);
         dialog.hide();
     }
 

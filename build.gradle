@@ -3,7 +3,7 @@ plugins{
 }
 
 group = "mlogcopilot"
-version = "0.1.1"
+version = "0.2.0"
 
 sourceSets.main.java.srcDirs = ["src/main/java"]
 sourceSets.test.java.srcDirs = ["src/test/java"]
@@ -58,6 +58,21 @@ tasks.withType(JavaCompile).configureEach{
     options.release = 17
     // D8 8.2 fails on unnamed synthetic enum/inner class parameters emitted by newer javac.
     options.compilerArgs.add("-parameters")
+}
+
+def mindcodeDocsDir = file("external/mindcode/doc/syntax")
+tasks.named("processResources", Copy).configure{
+    if(mindcodeDocsDir.isDirectory()){
+        from(mindcodeDocsDir){
+            include "MINDUSTRY-TIPS-N-TRICKS.markdown"
+            include "MINDUSTRY-8.markdown"
+            include "FUNCTIONS-82.markdown"
+            include "BEST-PRACTICES.markdown"
+            into "knowledge/mindcode"
+        }
+    }else{
+        logger.warn("Mindcode submodule docs missing at ${mindcodeDocsDir}; skipping bundled Mindcode knowledge packs.")
+    }
 }
 
 tasks.withType(Test).configureEach{

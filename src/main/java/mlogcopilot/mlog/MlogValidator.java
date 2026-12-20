@@ -7,7 +7,7 @@ import mindustry.logic.LExecutor;
 import mindustry.logic.LStatement;
 import mindustry.logic.LStatements.InvalidStatement;
 
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -26,6 +26,7 @@ import static mlogcopilot.mlog.MlogDiagnostic.Severity.WARNING;
 public final class MlogValidator{
     public static final int MAX_SOURCE_BYTES = 100 * 1024;
     public static final int MAX_LABELS = 500;
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
 
     /** Worker thread entry point. Mindustry's LParser uses shared token and jump buffers. */
     public MlogValidationResult validateInGame(String code, boolean privileged, Set<String> linkNames){
@@ -55,9 +56,36 @@ public final class MlogValidator{
     public MlogValidationResult validate(String source, boolean privileged, MlogKnowledgeBase knowledge, Set<String> linkNames){
         String code = source == null ? "" : source;
         List<MlogDiagnostic> diagnostics = new ArrayList<>();
-        if(code.length() > MAX_SOURCE_BYTES || code.getBytes(StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES){
+        if(code.length() > MAX_SOURCE_BYTES || code.getBytes(UTF_8).length > MAX_SOURCE_BYTES){
             diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, "Source exceeds " + MAX_SOURCE_BYTES + " UTF-8 bytes"));
             return new MlogValidationResult(code, 0, diagnostics);
+        }
+        if(SugarBridge.containsSugar(code)){
+            return validateSugar(code, privileged, knowledge, linkNames);
+        }
+        return validateVanilla(code, code, false, privileged, knowledge, linkNames);
+    }
+
+    private MlogValidationResult validateSugar(String sugarCode, boolean privileged, MlogKnowledgeBase knowledge, Set<String> linkNames){
+        List<MlogDiagnostic> diagnostics = new ArrayList<>();
+        if(!SugarBridge.isAvailable()){
+            diagnostics.add(new MlogDiagnostic(ERROR, 0, 1,
+                "Program contains LogicSugar statements, but LogicSugar mod is not installed. Output vanilla Mlog instead."));
+            return new MlogValidationResult(sugarCode, 0, diagnostics);
+        }
+        SugarBridge.CompileResult compiled = SugarBridge.compile(sugarCode);
+        if(!compiled.ok){
+            diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, compiled.error));
+            return new MlogValidationResult(sugarCode, 0, diagnostics);
+        }
+        return validateVanilla(sugarCode, compiled.compiled, true, privileged, knowledge, linkNames);
+    }
+
+    private MlogValidationResult validateVanilla(String originalCode, String code, boolean compiledFromSugar, boolean privileged, MlogKnowledgeBase knowledge, Set<String> linkNames){
+        List<MlogDiagnostic> diagnostics = new ArrayList<>();
+        if(code.length() > MAX_SOURCE_BYTES || code.getBytes(UTF_8).length > MAX_SOURCE_BYTES){
+            diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, "Compiled source exceeds " + MAX_SOURCE_BYTES + " UTF-8 bytes"));
+            return new MlogValidationResult(originalCode, 0, diagnostics);
         }
         MlogLexer.Source scanned = MlogLexer.scan(code);
         int used = scanned.instructionCount;
@@ -68,7 +96,7 @@ public final class MlogValidator{
             diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, "Label count " + scanned.labelCount + " exceeds " + MAX_LABELS));
         }
         // LParser silently truncates at the instruction limit. Never accept that prefix.
-        if(!diagnostics.isEmpty()) return new MlogValidationResult(code, used, diagnostics);
+        if(!diagnostics.isEmpty()) return finishValidation(originalCode, used, diagnostics, compiledFromSugar);
 
         List<MlogLexer.Line> instructions = new ArrayList<>(used);
         Set<String> labels = new HashSet<>();
@@ -79,7 +107,7 @@ public final class MlogValidator{
                 diagnostics.add(new MlogDiagnostic(ERROR, line.line, line.column, "Duplicate jump label '" + line.label + "'"));
             }
         }
-        checkJumps(scanned, instructions, diagnostics);
+        checkJumps(scanned, instructions, diagnostics, compiledFromSugar);
         if(linkNames != null){
             for(LinkReport.Use use : LinkReport.inspect(scanned, Collections.emptyMap())){
                 if(use.status.equals("runtime") || linkNames.contains(use.name) || !use.name.matches("[a-zA-Z_][a-zA-Z0-9_-]*[0-9]")) continue;
@@ -112,10 +140,22 @@ public final class MlogValidator{
         }catch(RuntimeException error){
             diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, error.getMessage() == null ? "Mindustry could not compile this code" : error.getMessage()));
         }
-        return new MlogValidationResult(code, used, diagnostics);
+        return finishValidation(originalCode, used, diagnostics, compiledFromSugar);
     }
 
-    private void checkJumps(MlogLexer.Source source, List<MlogLexer.Line> instructions, List<MlogDiagnostic> diagnostics){
+    private static MlogValidationResult finishValidation(String originalCode, int used, List<MlogDiagnostic> diagnostics, boolean compiledFromSugar){
+        if(compiledFromSugar && !diagnostics.isEmpty()){
+            List<MlogDiagnostic> tagged = new ArrayList<>(diagnostics.size());
+            for(MlogDiagnostic d : diagnostics){
+                String msg = d.line > 0 ? "[compiled LogicSugar line " + d.line + "] " + d.message : "[compiled LogicSugar] " + d.message;
+                tagged.add(new MlogDiagnostic(d.severity, 0, 1, msg));
+            }
+            return new MlogValidationResult(originalCode, used, tagged);
+        }
+        return new MlogValidationResult(originalCode, used, diagnostics);
+    }
+
+    private void checkJumps(MlogLexer.Source source, List<MlogLexer.Line> instructions, List<MlogDiagnostic> diagnostics, boolean compiledFromSugar){
         int lastWait = -1;
         for(MlogLexer.Line line : instructions){
             if("wait".equals(line.tokens.get(0))) lastWait = line.instructionIndex;
@@ -129,7 +169,7 @@ public final class MlogValidator{
             }
             if(target == null){
                 diagnostics.add(new MlogDiagnostic(ERROR, line.line, line.column, "Undefined jump label '" + token + "'"));
-            }else if(target > lastWait && target <= line.instructionIndex){
+            }else if(!compiledFromSugar && target > lastWait && target <= line.instructionIndex){
                 diagnostics.add(new MlogDiagnostic(WARNING, line.line, line.column, "Backward jump has no wait instruction in its loop body"));
             }
         }

@@ -1,10 +1,17 @@
 package mlogcopilot.ui;
 
 import arc.Core;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.Charset;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
 import mlogcopilot.agent.AgentLimits;
+import mlogcopilot.knowledge.KnowledgeRepository;
 
 public final class CopilotSettings{
     public static final String KEY_PROVIDER = "mlogcopilot.provider";
@@ -23,6 +30,9 @@ public final class CopilotSettings{
     public static final String KEY_HUD = "mlogcopilot.show-hud";
     public static final String KEY_STREAMING = "mlogcopilot.streaming";
     public static final String KEY_TIMEOUT = "mlogcopilot.timeout-seconds";
+    public static final String KEY_KNOWLEDGE_PACKS = "mlogcopilot.knowledge.packs";
+    private static final String NONE_SENTINEL = "__none__";
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
 
     private static String sessionApiKey = "";
 
@@ -202,6 +212,98 @@ public final class CopilotSettings{
         Core.settings.put(KEY_STREAMING, streaming);
         Core.settings.put(KEY_TIMEOUT, clamp(timeout, 10, 600));
         Core.settings.put(KEY_PROVIDER, "responses".equals(protocol) ? "responses" : "compatible");
+    }
+
+    public static Set<String> enabledKnowledgePacks(boolean sugarAvailable){
+        if(Core.settings == null || !Core.settings.has(KEY_KNOWLEDGE_PACKS)){
+            return KnowledgeRepository.getDefault().defaultEnabledPackIds(sugarAvailable);
+        }
+        String raw = getString(KEY_KNOWLEDGE_PACKS, "").trim();
+        Set<String> result = new LinkedHashSet<>();
+        if(raw.isEmpty() || NONE_SENTINEL.equals(raw)) return result;
+        for(String part : raw.split(",")){
+            String id = part.trim();
+            if(!id.isEmpty()) result.add(id);
+        }
+        return result;
+    }
+
+    public static void saveKnowledgePacks(Set<String> packIds){
+        if(Core.settings == null) return;
+        if(packIds == null || packIds.isEmpty()){
+            Core.settings.put(KEY_KNOWLEDGE_PACKS, NONE_SENTINEL);
+            return;
+        }
+        StringBuilder out = new StringBuilder();
+        for(String id : packIds){
+            if(id == null) continue;
+            String trimmed = id.trim();
+            if(trimmed.isEmpty()) continue;
+            if(out.length() > 0) out.append(',');
+            out.append(trimmed);
+        }
+        Core.settings.put(KEY_KNOWLEDGE_PACKS, out.length() == 0 ? NONE_SENTINEL : out.toString());
+    }
+
+    public static String importCustomKnowledge(String rawName, String content){
+        File dir = KnowledgeRepository.getDefault().resolveCustomDir();
+        if(dir == null) return "Custom knowledge directory is unavailable.";
+        if(content == null || content.trim().isEmpty()) return "Content is empty.";
+        byte[] bytes = content.getBytes(UTF_8);
+        if(bytes.length > KnowledgeRepository.MAX_LOCAL_FILE_BYTES){
+            return "File exceeds 64 KB limit.";
+        }
+        String safe = rawName == null ? "" : rawName.trim().replaceAll("[^A-Za-z0-9._-]+", "-");
+        safe = safe.replaceAll("^[-.]+|[-.]+$", "");
+        if(safe.isEmpty()) safe = "custom-note.md";
+        String lower = safe.toLowerCase(Locale.ROOT);
+        if(!lower.endsWith(".md") && !lower.endsWith(".markdown") && !lower.endsWith(".mlog") && !lower.endsWith(".txt")){
+            safe = safe + ".md";
+        }
+        String baseUpper = safe.indexOf('.') > 0 ? safe.substring(0, safe.indexOf('.')).toUpperCase(Locale.ROOT) : safe.toUpperCase(Locale.ROOT);
+        if(baseUpper.matches("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")){
+            safe = "note-" + safe;
+        }
+        if(!dir.exists() && !dir.mkdirs()){
+            return "Could not create knowledge directory.";
+        }
+        File target = new File(dir, safe);
+        try{
+            String dirCanon = dir.getCanonicalPath();
+            String targetCanon = target.getCanonicalPath();
+            if(!targetCanon.startsWith(dirCanon + File.separator)){
+                return "Invalid filename.";
+            }
+        }catch(IOException error){
+            return "Could not resolve target path.";
+        }
+        if(target.exists()){
+            return "A file named '" + safe + "' already exists. Choose a different filename.";
+        }
+        File[] existing = dir.listFiles();
+        int existingCount = 0;
+        if(existing != null){
+            for(File f : existing){
+                if(f.isFile()) existingCount++;
+            }
+        }
+        if(existingCount >= KnowledgeRepository.MAX_LOCAL_FILES){
+            return "Custom knowledge limit reached (" + KnowledgeRepository.MAX_LOCAL_FILES + " files).";
+        }
+        FileOutputStream fos = null;
+        try{
+            fos = new FileOutputStream(target);
+            fos.write(bytes);
+            fos.flush();
+        }catch(IOException error){
+            return error.getMessage() == null ? "Failed to write file." : error.getMessage();
+        }finally{
+            if(fos != null){
+                try{ fos.close(); }catch(IOException ignored){}
+            }
+        }
+        KnowledgeRepository.getDefault().reload();
+        return "";
     }
 
     public static String configurationError(){

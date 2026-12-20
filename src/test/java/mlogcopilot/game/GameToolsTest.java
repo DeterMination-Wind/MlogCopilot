@@ -85,6 +85,23 @@ class GameToolsTest{
         assertTrue(response.text.length() <= 12000);
     }
 
+
+    @Test
+    void exposesInstructionSignaturesBuiltinsConstantsAndFilteredReference(){
+        JsonValue full = run("get_mlog_reference", object()).data;
+        assertTrue(full.get("instructions").has("ucontrol"));
+        assertTrue(full.get("instructions").has("wait"));
+        assertTrue(full.get("builtinVariables").has("@counter"));
+        assertTrue(full.get("builtinVariables").has("@unit"));
+        assertTrue(full.get("specialConstants").has("@ctrlProcessor"));
+        assertTrue(full.get("ConditionOp").size >= 8);
+        assertTrue(full.get("LUnitControl").size >= 15);
+
+        JsonValue filtered = run("get_mlog_reference", parse("{\"query\":\"ubind\"}")).data;
+        assertTrue(filtered.get("instructions").has("ubind"));
+        assertTrue(filtered.get("notes").size >= 1);
+    }
+
     private ToolResult run(String name, JsonValue args){
         return tools.execute(name, GameSnapshot.empty(), args);
     }

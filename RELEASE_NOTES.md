@@ -4,28 +4,28 @@
 
 ## 中文
 
-### 问题修复（v0.1.1）
+### 新特性与改进（v0.2.0）
 
-- **修复模型输出原始 DSML 工具调用标记泄漏进草稿代码、导致 `Invalid code. Expected space after string/token.` 校验/导入报错的问题**
-- **修复「变更」预览页点击复制会复制带 `--- current` / `+++ proposed` / `+` 的 diff 文本、导致粘贴或从剪贴板导入写入 `+` 并报错的问题**
-- **修复退出逻辑编辑器后重新回到同一处理器编辑时会话、提示词与草稿被清空的问题，并避免读取到关闭清理后的空画布**
-- **改进与 LogicSugar（尤其是移动端）的兼容性**：
-  - 自动避让 LogicSugar 顶栏与提示横幅，窄屏下切换为紧凑图标按钮，不再遮挡 `0/1000` 与工具栏
-  - 检测 LogicSugar「代码视图」模式，避免直接写入画布被覆盖，并在打开工作台时收起移动端软键盘
-  - 支持在移动端 `TsMobileEditorDialog` 中继续显示任务进度 HUD 与 AskUser 提问卡片并自动避让顶栏
-  - 增强编辑器写入回滚保护，避免回滚异常或意外清空画布
-- **将 `java.util.function.*` 替换为 Arc 内置函数接口（`arc.func.Cons` / `Func`），提升低版本 Android D8 构建兼容性**
+- **完整 Mlog 指令参数签名、内置变量与特殊常量手册**：补全全部 Mlog 指令签名、运行时枚举、内置变量与特殊常量清单，并支持 `get_mlog_reference(query)` 按关键词筛选
+- **可插拔知识库系统（设置中可自由勾选）**：
+  - 内置 **Mlog 核心避坑指南**（含 `ubind` 出生顺序与死亡步进 swap-and-pop 陷阱、多处理器防抢 flag、`strictEqual null`、v160 越界返回 `null` 等）与 **实战模板库**
+  - 通过 Git 子模块（浅克隆 + 稀疏检出 `doc/syntax`）挂载**上游 Mindcode 文档**：`MINDUSTRY-TIPS-N-TRICKS`、`MINDUSTRY-8`、`BEST-PRACTICES` 与 `FUNCTIONS-82`
+  - 支持 **自定义本地知识库**（`mlogcopilot/knowledge` 目录下的 `.md` / `.mlog` / `.txt`，并在设置界面提供桌面/安卓通用的「粘贴导入」弹窗）
+  - System Prompt 仅注入紧凑目录索引，AI 按需调用 `search_knowledge` / `read_knowledge_entry` 分页检索，控制 token 占用
+- **LogicSugar 封装积木优先引导与自动编译**：
+  - 检测到 LogicSugar 模组时自动启用 **LogicSugar 封装积木手册**，引导模型优先使用 `unitbind` / `unitnext` / `unitfor` / `unitfree` / `unitpool` / `unitpoolop` / `flaglayout` 以及结构化 `ifbegin`/`forbegin`/`whilebegin`/`switchbegin`/`funcdef`/`printfmt`/`array` 等积木
+  - `MlogValidator` 与 `CopilotDialog` 集成 `SugarBridge` 反射编译校验：在 LogicSugar 画布中直接保留语法糖积木，在原版编辑器或直接写回处理器时自动编译为 100% 原版兼容的 Mlog
 
 ## English
 
-### Bug Fixes (v0.1.1)
+### New Features & Improvements (v0.2.0)
 
-- **Fixed leaked raw DSML tool-call markup entering draft code and causing `Invalid code. Expected space after string/token.` validation and import errors**
-- **Fixed the Copy button on the Diff tab copying unified diff prefixes (`--- current` / `+++ proposed` / `+`), which previously broke clipboard imports and injected `+` into code**
-- **Fixed returning to edit the same processor after closing the logic editor clearing the active session, prompt, and draft, and guarded against reading a cleared canvas on hide**
-- **Improved compatibility with LogicSugar (especially on mobile)**:
-  - Dynamically offsets the Copilot launcher below LogicSugar's top bar and notice banner, switching to a compact icon button on narrow screens so it no longer covers `0/1000` or toolbar buttons
-  - Detects LogicSugar Code Mode to prevent silent overwrites when switching back to Block Mode, and dismisses the mobile IME when opening the workbench
-  - Keeps progress HUD and AskUser cards visible inside `TsMobileEditorDialog` with automatic top-bar clearance
-  - Hardened editor canvas write rollback and unexpected empty-canvas detection
-- **Replaced `java.util.function.*` with Arc functional interfaces (`arc.func.Cons` / `Func`) for better Android D8 `--min-api 14` compatibility**
+- **Complete Mlog Instruction Signatures, Built-ins & Constants**: Added full instruction parameter signatures, runtime enums, built-in variables, and special constants with keyword-filtered `get_mlog_reference(query)`
+- **Pluggable Knowledge Base (Toggleable in Settings)**:
+  - Ships built-in **Core Mlog Pitfalls** (including `ubind` spawn-order & mid-list death swap-and-pop shifting, unique processor unit flags, `strictEqual null`, v160 out-of-bounds `null`) and **Practical Mlog Patterns**
+  - Bundles **upstream Mindcode docs** via shallow sparse Git submodule (`doc/syntax`): `MINDUSTRY-TIPS-N-TRICKS`, `MINDUSTRY-8`, `BEST-PRACTICES`, and `FUNCTIONS-82`
+  - Adds **Custom Local Knowledge** (`mlogcopilot/knowledge` for `.md` / `.mlog` / `.txt`) with a Desktop & Android paste-to-import dialog in Settings
+  - Injects only a compact table-of-contents index into the System Prompt; the agent queries `search_knowledge` and paginated `read_knowledge_entry` on demand
+- **LogicSugar Encapsulated Blocks Preference & Compilation**:
+  - Automatically activates the **LogicSugar Encapsulated Blocks** pack when LogicSugar is installed, guiding the AI to prefer `unitbind`/`unitnext`/`unitfor`/`unitfree`/`unitpool`/`unitpoolop`/`flaglayout`, structured control flow, `funcdef`, `printfmt`, and `array`
+  - `MlogValidator` and `CopilotDialog` integrate reflective `SugarBridge` compilation: preserves LogicSugar blocks in `SugarLogicDialog` while automatically compiling to vanilla-compatible Mlog when writing to vanilla editors or directly to processors

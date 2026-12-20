@@ -50,7 +50,7 @@ class AgentRunnerTest{
         assertEquals("set a 42\nend", result.code);
         assertEquals(2, received.size());
         assertFalse(received.get(0).streaming);
-        assertEquals(18, received.get(0).tools.size());
+        assertEquals(20, received.get(0).tools.size());
         assertTrue(received.get(1).tools.isEmpty(), "Final answer allowed after last tool round");
         LlmTurn turn = received.get(1).history.get(0);
         assertEquals("u", turn.calls.get(1).id);

@@ -79,6 +79,10 @@ public final class CopilotDialog{
         }catch(ReflectiveOperationException | RuntimeException ignored){ return null; }
     }
 
+    static boolean isSugarEditor(LogicDialog logic){
+        return logic != null && logic.getClass().getName().indexOf("Sugar") >= 0;
+    }
+
     static boolean isSugarCodeMode(LogicDialog logic){
         if(logic == null) return false;
         try{
@@ -97,7 +101,7 @@ public final class CopilotDialog{
             if(instance != null){
                 bridgeClass.getMethod("dismissKeyboard").invoke(instance);
             }
-        }catch(Throwable ignored){
+        }catch(ReflectiveOperationException | LinkageError | RuntimeException ignored){
         }
     }
 
@@ -199,6 +203,8 @@ public final class CopilotDialog{
                 .maxOutputTokens(CopilotSettings.maxOutputTokens()).temperature(CopilotSettings.temperature())
                 .thinkingEnabled(CopilotSettings.thinkingEnabled()).reasoningEffort(CopilotSettings.reasoningEffort())
                 .streaming(CopilotSettings.streaming()).limits(CopilotSettings.limits())
+                .enabledKnowledgePacks(CopilotSettings.enabledKnowledgePacks(SugarBridge.isAvailable()))
+                .preferLogicSugar(SugarBridge.isAvailable())
                 .askPlayer(q -> Core.app.post(() -> {
                     if(current(s, epoch)) offer(q);
                     else q.dismiss("Session closed");
@@ -291,10 +297,19 @@ public final class CopilotDialog{
         String previous = state.base;
         boolean pending = false;
         if(editor != null && editor.isShown()){
+            String payload = code;
+            if(SugarBridge.containsSugar(code) && !isSugarEditor(editor)){
+                SugarBridge.CompileResult compiled = SugarBridge.compile(code);
+                if(!compiled.ok){
+                    error(compiled.error);
+                    return;
+                }
+                payload = compiled.compiled;
+            }
             try{
-                editor.canvas.load(code);
+                editor.canvas.load(payload);
                 String saved = editor.canvas.save();
-                if(!code.trim().isEmpty() && (saved == null || saved.trim().isEmpty())){
+                if(!payload.trim().isEmpty() && (saved == null || saved.trim().isEmpty())){
                     throw new IllegalStateException("Editor canvas cleared unexpectedly");
                 }
                 state.base = saved == null ? "" : saved;
@@ -307,10 +322,19 @@ public final class CopilotDialog{
                 return;
             }
         }else{
-            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(previous), code);
+            String payload = code;
+            if(SugarBridge.containsSugar(code)){
+                SugarBridge.CompileResult compiled = SugarBridge.compile(code);
+                if(!compiled.ok){
+                    error(compiled.error);
+                    return;
+                }
+                payload = compiled.compiled;
+            }
+            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(previous), payload);
             if(!result.isSuccess()){ error(result.message); return; }
             pending = result.status == ApplyStatus.UNKNOWN;
-            state.base = code;
+            state.base = payload;
         }
         state.code = state.base;
         state.undo = restoring || pending ? null : previous;

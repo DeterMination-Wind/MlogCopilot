@@ -28,7 +28,7 @@ public final class BuiltinGameTools{
         tools.add(new SimpleTool("count_units", "Count captured units grouped by team and type.", schema(), BuiltinGameTools::countUnits));
         tools.add(new SimpleTool("list_units", "Page captured units in world coordinates. Optional query matches a type.", schema("offset?", "query?"), BuiltinGameTools::units));
         tools.add(new SimpleTool("list_content", "Search game content names by substring, optionally paging with offset.", schema("offset?", "query?"), BuiltinGameTools::content));
-        tools.add(new SimpleTool("get_mlog_reference", "Read the current Mlog operations, access and processor limits.", schema(), (snapshot, args) -> MlogKnowledgeBase.generate().toJson()));
+        tools.add(new SimpleTool("get_mlog_reference", "Read Mlog instruction parameter signatures, built-in variables, constants, enums, and gotchas. Optional query filters by instruction, variable, or keyword.", schema("query?"), (snapshot, args) -> MlogKnowledgeBase.generate().queryJson(args.getString("query", ""))));
         tools.add(new SimpleTool("validate_mlog", "Check code with the game parser, assembler, instruction and storage budgets. Defaults to focused code. world only applies without a focus.", schema("code?", "world?"), MlogTools::validate));
         tools.add(new SimpleTool("analyze_mlog", "Count source operations, labels and jumps before parser truncation. Jump indices are zero based. Defaults to focused code.", schema("code?"), MlogTools::analyze));
         tools.add(new SimpleTool("check_mlog_links", "Compare read/write, printflush, drawflush and getlink operands to actual processor links. Defaults to focused code.", schema("code?"), MlogTools::links));
