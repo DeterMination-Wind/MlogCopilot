@@ -36,7 +36,7 @@ public final class CopilotSettings{
     private static final String NONE_SENTINEL = "__none__";
     private static final Charset UTF_8 = Charset.forName("UTF-8");
 
-    private static String sessionApiKey = "";
+    private static volatile String sessionApiKey = "";
 
     private CopilotSettings(){
     }
@@ -143,7 +143,7 @@ public final class CopilotSettings{
     }
 
     public static void setRememberKey(boolean remember, String apiKey){
-        sessionApiKey = apiKey == null ? sessionApiKey : apiKey;
+        sessionApiKey = apiKey == null ? (remember ? sessionApiKey : "") : apiKey;
         if(Core.settings == null) return;
         Core.settings.put(KEY_REMEMBER_KEY, remember);
         Core.settings.put(KEY_API_KEY, remember ? sessionApiKey : "");

@@ -33,6 +33,21 @@ public final class ProcessorApplier{
             return new ApplyResult(ApplyStatus.PERMISSION_DENIED, "Processor accessibility could not be verified", null);
         }
 
+        final boolean editor = Vars.state != null && Vars.state.rules != null && Vars.state.rules.editor;
+        final boolean multiplayer = Vars.net != null && Vars.net.active();
+        if(Vars.player != null && !editor && Vars.state != null && Vars.state.teams != null){
+            try{
+                if(!build.interactable(Vars.player.team())){
+                    return new ApplyResult(ApplyStatus.PERMISSION_DENIED, "Cannot configure a processor belonging to another team", null);
+                }
+            }catch(Throwable error){
+                return new ApplyResult(ApplyStatus.PERMISSION_DENIED, "Processor team permission could not be verified", null);
+            }
+        }
+        if(multiplayer && Vars.player == null){
+            return new ApplyResult(ApplyStatus.FAILED, "No active player for multiplayer processor apply", null);
+        }
+
         Seq<LogicLink> links = requestedLinks == null ? build.relativeConnections() : relativeLinks(build, requestedLinks);
         byte[] configuration;
         try{
@@ -45,7 +60,6 @@ public final class ProcessorApplier{
         }
 
         final byte[] oldConfiguration = build.config();
-        final boolean multiplayer = Vars.net != null && Vars.net.active();
         try{
             if(multiplayer){
                 Call.tileConfig(Vars.player, build, configuration);

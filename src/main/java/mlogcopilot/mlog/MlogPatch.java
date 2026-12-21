@@ -6,6 +6,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class MlogPatch{
+    private static final int MAX_RESULT_CHARS = 256 * 1024;
+    private static final int MAX_RESULT_LINES = 4000;
+
     public final String processorId;
     public final String baseCodeHash;
     public final int statementStart;
@@ -47,10 +50,16 @@ public final class MlogPatch{
             for(String r : repLines) result.add(r);
         }
         for(int i = end; i < lines.size(); i++) result.add(lines.get(i));
+        if(result.size() > MAX_RESULT_LINES){
+            throw new IllegalArgumentException("Patched code exceeds maximum line count of " + MAX_RESULT_LINES);
+        }
         StringBuilder out = new StringBuilder();
         for(int i = 0; i < result.size(); i++){
             if(i > 0) out.append('\n');
             out.append(result.get(i));
+            if(out.length() > MAX_RESULT_CHARS){
+                throw new IllegalArgumentException("Patched code exceeds maximum size of " + MAX_RESULT_CHARS + " chars");
+            }
         }
         return out.toString();
     }

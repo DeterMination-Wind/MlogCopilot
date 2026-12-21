@@ -11,6 +11,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,13 +19,11 @@ import java.util.regex.Pattern;
 public final class AgentRunner{
     private static final Pattern DSML_TAG = Pattern.compile("<\\s*/?\\s*[｜|]DSML[｜|][^>]*>");
     private static final Pattern DSML_TRUNCATED_TAG = Pattern.compile("<\\s*/?\\s*[｜|]DSML[｜|][^>]*$");
-    private static final Pattern DSML_CALLS_BLOCK = Pattern.compile("<\\s*[｜|]DSML[｜|]calls\\s*>[\\s\\S]*?(?:</\\s*[｜|]DSML[｜|]calls\\s*>|$)");
-    private static final Pattern DSML_INVOKE = Pattern.compile(
-        "<\\s*[｜|]DSML[｜|]invoke\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)(?:</\\s*[｜|]DSML[｜|]invoke\\s*>|(?=<\\s*[｜|]DSML[｜|]invoke\\b)|</\\s*[｜|]DSML[｜|]calls\\s*>|$)"
-    );
-    private static final Pattern DSML_PARAM = Pattern.compile(
-        "<\\s*[｜|]DSML[｜|]parameter\\s+name=\"([^\"]+)\"([^>]*)>([\\s\\S]*?)(?:</\\s*[｜|]DSML[｜|]parameter\\s*>|(?=<\\s*[｜|]DSML[｜|]parameter\\b)|</\\s*[｜|]DSML[｜|]invoke\\s*>|$)"
-    );
+    private static final Pattern DSML_NON_STRING_ATTR = Pattern.compile("string\\s*=\\s*[\"']false[\"']");
+    private static final int MAX_DSML_SCAN_CHARS = 256 * 1024;
+    private static final int MAX_DSML_INVOKES = 12;
+    private static final int MAX_DSML_PARAMS = 32;
+    private static final int MAX_DSML_PARAM_CHARS = 64 * 1024;
     private static final Pattern CODE_FENCE = Pattern.compile("```([a-zA-Z0-9_-]*)\\r?\\n([\\s\\S]*?)```");
     private static final long MODEL_DETECT_CACHE_TTL_MS = 30L * 60L * 1000L;
     private static final int MAX_REPAIR_TOOL_ROUNDS = 4;
@@ -56,28 +55,44 @@ public final class AgentRunner{
     public AgentHandle start(AgentRequest request, AgentEventListener events, AgentCompletionListener completion){
         AtomicBoolean cancelled = new AtomicBoolean();
         AgentHandle handle = new AgentHandle(cancelled);
-        final Run[] activeRun = new Run[1];
+        final AtomicReference<Run> activeRun = new AtomicReference<Run>();
         FutureTask<AgentResult> task = new FutureTask<AgentResult>(() -> {
-            Run run = new Run(request, events, cancelled, handle);
-            activeRun[0] = run;
-            return run.execute();
+            if(cancelled.get() || Thread.currentThread().isInterrupted()){
+                return AgentResult.cancelled(request == null ? "" : request.currentCode);
+            }
+            Run run = null;
+            try{
+                run = new Run(request, events, cancelled, handle);
+                activeRun.set(run);
+                return run.execute();
+            }catch(CancellationException | InterruptedException stopped){
+                String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
+                if(run != null) run.commitPartialOnInterruption("Request cancelled by user");
+                return AgentResult.cancelled(partialCode);
+            }catch(Exception e){
+                Throwable cause = e.getCause() == null ? e : e.getCause();
+                String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+                String redacted = SseHttpClient.redactSecrets(message, request == null ? "" : request.apiKey);
+                String safeMsg = TextUtil.limit(redacted == null ? "Request failed" : redacted, 1500);
+                String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
+                if(run != null) run.commitPartialOnInterruption("Previous run failed: " + TextUtil.limit(safeMsg, 240));
+                return AgentResult.failure(safeMsg, partialCode, null);
+            }
         }){
             @Override protected void done(){
                 AgentResult result;
-                Run run = activeRun[0];
+                Run run = activeRun.get();
                 try{
                     result = get();
                 }catch(CancellationException e){
-                    String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
-                    if(run != null) run.commitPartialOnInterruption("Request cancelled by user");
+                    String partialCode = run != null ? run.snapshotBestCode() : (request == null ? "" : request.currentCode);
                     result = AgentResult.cancelled(partialCode);
                 }catch(Exception e){
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     String message = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
-                    if(request != null && !request.apiKey.isEmpty()) message = message.replace(request.apiKey, "***");
-                    String safeMsg = TextUtil.limit(message, 1500);
-                    String partialCode = run != null ? run.bestAvailableCode() : (request == null ? "" : request.currentCode);
-                    if(run != null) run.commitPartialOnInterruption("Previous run failed: " + TextUtil.limit(safeMsg, 240));
+                    String redacted = SseHttpClient.redactSecrets(message, request == null ? "" : request.apiKey);
+                    String safeMsg = TextUtil.limit(redacted == null ? "Request failed" : redacted, 1500);
+                    String partialCode = run != null ? run.snapshotBestCode() : (request == null ? "" : request.currentCode);
                     result = AgentResult.failure(safeMsg, partialCode, null);
                 }
                 AgentPhase phase = result.cancelled ? AgentPhase.CANCELLED : result.success ? AgentPhase.DONE : AgentPhase.ERROR;
@@ -123,11 +138,12 @@ public final class AgentRunner{
             this.events = events;
             this.cancelled = cancelled;
             this.handle = handle;
+            if(cancelled.get() || Thread.currentThread().isInterrupted()) throw new CancellationException();
             this.sessionGeneration = request != null && request.session != null ? request.session.beginRun() : 0;
             ModelLimits.ProbeResult runtimeLimits = resolveRuntimeLimits(request);
             this.contextWindow = ModelLimits.resolveContextWindow(runtimeLimits.contextLength, request.model);
             this.effectiveMaxOutput = request.maxOutputTokens > 0 ? request.maxOutputTokens : runtimeLimits.maxOutputTokens;
-            this.draftBuffer = request.task == AgentTask.ANALYZE_BUG ? null : new DraftBuffer(request.currentCode);
+            this.draftBuffer = request.task == AgentTask.ANALYZE_BUG ? null : new DraftBuffer(request.currentCode, request.session);
             this.isContinuation = request.session != null && request.session.hasHistory();
             if(isContinuation){
                 this.compactedSummary = request.session.compactedSummary();
@@ -320,6 +336,9 @@ public final class AgentRunner{
                 List<LlmEvent> batch = new ArrayList<>();
                 reply = streamStepWithOverflowRecovery(base, allowTools, nextFollowUp, batch);
                 nextFollowUp = "";
+                if(batch.isEmpty() && allowTools){
+                    batch.addAll(fallbackCalls(reply, tools, r));
+                }
                 if(batch.isEmpty()) break;
                 List<String> outputs = new ArrayList<>();
                 for(int i = 0; i < batch.size(); i++){
@@ -341,17 +360,19 @@ public final class AgentRunner{
         private String resolveCandidateCode(String answer){
             if(draftBuffer != null && draftBuffer.isModified()){
                 String buffered = draftBuffer.code().trim();
-                String trimmed = answer == null ? "" : answer.trim();
-                if(trimmed.contains("```")){
-                    try{
-                        return extractCode(answer);
-                    }catch(IllegalStateException ignored){
-                        if(!buffered.isEmpty()) return buffered;
-                    }
-                }
+                String preferred = extractPreferredFencedCode(answer);
+                if(preferred != null && !preferred.isEmpty()) return preferred;
                 if(!buffered.isEmpty()) return buffered;
             }
             return extractCode(answer);
+        }
+
+        String snapshotBestCode(){
+            if(request != null && request.session != null){
+                String live = request.session.liveDraft();
+                if(live != null && !live.trim().isEmpty()) return live;
+            }
+            return request == null ? "" : request.currentCode;
         }
 
         String bestAvailableCode(){
@@ -685,6 +706,7 @@ public final class AgentRunner{
             }
             try{
                 ModelLimits.ProbeResult probed = ModelLimits.detect(endpoint, request.apiKey, model, 2500);
+                if(detectedLimitsCache.size() > 64) detectedLimitsCache.clear();
                 detectedLimitsCache.put(key, new CachedLimits(probed, now));
                 return probed;
             }catch(Exception ignored){
@@ -700,7 +722,7 @@ public final class AgentRunner{
         out.append("For complex tasks publish update_plan. If a critical detail is missing and ask_user is available, use it. ");
         out.append("Inspect actual links with inspect_processor. Avoid invented buildings or links. ");
         if(request.task != AgentTask.ANALYZE_BUG){
-            out.append("For iterative edits prefer set_draft / edit_draft / validate_draft and simulate_mlog to verify behavior before finalizing. ");
+            out.append("For iterative edits prefer set_draft / edit_draft / validate_draft and simulate_mlog (pure-CPU dry-run; world/unit ops are reported in skippedOps without mutating the world) to verify behavior before finalizing. ");
         }
         out.append("Formatting hygiene: NEVER output blank lines inside Mlog/LogicSugar code, and NEVER use raw numeric line numbers in jump targets — always use named labels (e.g. loop:) or LogicSugar structured blocks so pasted/edited code never breaks. ");
         if(request.preferLogicSugar){
@@ -737,15 +759,35 @@ public final class AgentRunner{
         return "FOLLOW-UP TASK: " + request.task + focused + "\nREQUEST:\n" + request.prompt + "\nCURRENT_MLOG:\n" + request.currentCode;
     }
 
+    private static String extractPreferredFencedCode(String answer){
+        if(answer == null || !answer.contains("```")) return null;
+        String text = containsDsml(answer) ? stripDsml(answer) : answer;
+        Matcher matcher = CODE_FENCE.matcher(text);
+        String bestPreferred = null;
+        while(matcher.find()){
+            String lang = matcher.group(1) == null ? "" : matcher.group(1).trim().toLowerCase(Locale.ROOT);
+            String body = matcher.group(2) == null ? "" : matcher.group(2).trim();
+            if(body.isEmpty()) continue;
+            if(lang.isEmpty() || lang.equals("mlog") || lang.equals("logicsugar") || lang.equals("logic") || lang.equals("asm")){
+                bestPreferred = body;
+            }
+        }
+        return bestPreferred;
+    }
+
     static String extractCode(String answer){
         String text = answer == null ? "" : answer.trim();
         if(containsDsml(text)){
             String stripped = stripDsml(text).trim();
-            if(!stripped.isEmpty()){
+            if(!stripped.isEmpty() && stripped.contains("```")){
                 text = stripped;
             }else{
                 String salvaged = extractDsmlCode(text);
-                text = salvaged == null ? "" : salvaged;
+                if(salvaged != null && !salvaged.isEmpty()){
+                    text = salvaged;
+                }else{
+                    text = stripped;
+                }
             }
         }
         if(text.startsWith("{")){
@@ -786,15 +828,15 @@ public final class AgentRunner{
     static List<LlmEvent> fallbackCalls(String text, GameToolRegistry tools, int round){
         List<LlmEvent> found = new ArrayList<>();
         if(text == null || text.trim().isEmpty()) return found;
-        if(containsDsml(text)){
-            Matcher invokeMatcher = DSML_INVOKE.matcher(text);
+        if(containsDsml(text) && text.length() <= MAX_DSML_SCAN_CHARS){
+            // Strip fenced code blocks before scanning DSML so echoed processor code can never trigger tool calls.
+            String outsideFences = CODE_FENCE.matcher(text).replaceAll("");
+            List<DsmlInvoke> invokes = scanDsmlInvokes(outsideFences);
             int idx = 0;
-            while(invokeMatcher.find()){
-                String name = invokeMatcher.group(1).trim();
-                if(tools.get(name) == null) continue;
-                String body = invokeMatcher.group(2);
-                String argsJson = parseDsmlParameters(body);
-                found.add(LlmEvent.toolCall("dsml_" + round + "_" + idx++, name, argsJson));
+            for(DsmlInvoke inv : invokes){
+                if(tools.get(inv.name) == null) continue;
+                String argsJson = parseDsmlParametersLinear(inv.body);
+                found.add(LlmEvent.toolCall("dsml_" + round + "_" + idx++, inv.name, argsJson));
             }
             if(!found.isEmpty()) return found;
         }
@@ -811,27 +853,146 @@ public final class AgentRunner{
         return found;
     }
 
+    private static final class DsmlInvoke{
+        final String name;
+        final String body;
+        DsmlInvoke(String name, String body){
+            this.name = name;
+            this.body = body;
+        }
+    }
+
     private static boolean containsDsml(String text){
         return text != null && (text.contains("｜DSML｜") || text.contains("|DSML|"));
     }
 
+    private static int findDsmlMarker(String text, String suffix, int from){
+        int a = text.indexOf("｜DSML｜" + suffix, from);
+        int b = text.indexOf("|DSML|" + suffix, from);
+        if(a < 0) return b;
+        if(b < 0) return a;
+        return Math.min(a, b);
+    }
+
     private static String stripDsml(String text){
         if(!containsDsml(text)) return text;
-        String cleaned = DSML_CALLS_BLOCK.matcher(text).replaceAll("");
-        cleaned = DSML_TAG.matcher(cleaned).replaceAll("");
+        if(text.length() > MAX_DSML_SCAN_CHARS) return text;
+        StringBuilder out = new StringBuilder(text.length());
+        int pos = 0;
+        while(pos < text.length()){
+            int callsMarker = findDsmlMarker(text, "calls", pos);
+            int openTag = callsMarker > 0 ? text.lastIndexOf('<', callsMarker) : -1;
+            if(callsMarker < 0 || openTag < pos){
+                out.append(text, pos, text.length());
+                break;
+            }
+            // Verify it's an opening tag (not </...>)
+            String between = text.substring(openTag + 1, callsMarker).trim();
+            if(!between.isEmpty()){
+                out.append(text, pos, callsMarker + 1);
+                pos = callsMarker + 1;
+                continue;
+            }
+            out.append(text, pos, openTag);
+            int closeMarker = findDsmlMarker(text, "calls", callsMarker + 6);
+            int endPos = text.length();
+            while(closeMarker >= 0){
+                int lt = text.lastIndexOf('<', closeMarker);
+                if(lt >= callsMarker && text.substring(lt + 1, closeMarker).trim().startsWith("/")){
+                    int gt = text.indexOf('>', closeMarker);
+                    endPos = gt >= 0 ? gt + 1 : text.length();
+                    break;
+                }
+                closeMarker = findDsmlMarker(text, "calls", closeMarker + 6);
+            }
+            pos = endPos;
+        }
+        String cleaned = DSML_TAG.matcher(out.toString()).replaceAll("");
         return DSML_TRUNCATED_TAG.matcher(cleaned).replaceAll("");
     }
 
+    private static List<DsmlInvoke> scanDsmlInvokes(String text){
+        List<DsmlInvoke> invokes = new ArrayList<>();
+        if(text == null || text.length() > MAX_DSML_SCAN_CHARS) return invokes;
+        int pos = 0;
+        while(pos < text.length() && invokes.size() < MAX_DSML_INVOKES){
+            int marker = findDsmlMarker(text, "invoke", pos);
+            if(marker < 0) break;
+            int lt = text.lastIndexOf('<', marker);
+            if(lt < pos){
+                pos = marker + 6;
+                continue;
+            }
+            String prefix = text.substring(lt + 1, marker).trim();
+            if(!prefix.isEmpty()){
+                pos = marker + 6;
+                continue;
+            }
+            int gt = text.indexOf('>', marker);
+            if(gt < 0) break;
+            String header = text.substring(marker, gt);
+            String name = extractAttr(header, "name");
+            int bodyStart = gt + 1;
+            int nextInvoke = findNextOpenTag(text, "invoke", bodyStart);
+            int closeInvoke = findNextCloseTag(text, "invoke", bodyStart);
+            int closeCalls = findNextCloseTag(text, "calls", bodyStart);
+            int bodyEnd = text.length();
+            if(closeInvoke >= 0 && closeInvoke < bodyEnd) bodyEnd = closeInvoke;
+            if(closeCalls >= 0 && closeCalls < bodyEnd) bodyEnd = closeCalls;
+            if(nextInvoke >= 0 && nextInvoke < bodyEnd) bodyEnd = nextInvoke;
+            if(name != null && !name.isEmpty()){
+                invokes.add(new DsmlInvoke(name, text.substring(bodyStart, bodyEnd)));
+            }
+            pos = Math.max(bodyEnd, bodyStart);
+            if(pos == closeInvoke){
+                int closeGt = text.indexOf('>', closeInvoke);
+                pos = closeGt >= 0 ? closeGt + 1 : text.length();
+            }
+        }
+        return invokes;
+    }
+
+    private static int findNextOpenTag(String text, String tag, int from){
+        int pos = from;
+        while(pos < text.length()){
+            int m = findDsmlMarker(text, tag, pos);
+            if(m < 0) return -1;
+            int lt = text.lastIndexOf('<', m);
+            if(lt >= from && text.substring(lt + 1, m).trim().isEmpty()){
+                return lt;
+            }
+            pos = m + tag.length();
+        }
+        return -1;
+    }
+
+    private static int findNextCloseTag(String text, String tag, int from){
+        int a = text.indexOf("</｜DSML｜" + tag, from);
+        int b = text.indexOf("</|DSML|" + tag, from);
+        if(a < 0) return b;
+        if(b < 0) return a;
+        return Math.min(a, b);
+    }
+
+    private static String extractAttr(String header, String attrName){
+        int idx = header.indexOf(attrName + "=");
+        if(idx < 0) return "";
+        int valStart = idx + attrName.length() + 1;
+        if(valStart >= header.length()) return "";
+        char q = header.charAt(valStart);
+        if(q != '"' && q != '\'') return "";
+        int valEnd = header.indexOf(q, valStart + 1);
+        if(valEnd < 0) return "";
+        return header.substring(valStart + 1, valEnd).trim();
+    }
+
     private static String extractDsmlCode(String text){
-        Matcher invokeMatcher = DSML_INVOKE.matcher(text);
         String candidate = null;
-        while(invokeMatcher.find()){
-            String body = invokeMatcher.group(2);
-            Matcher paramMatcher = DSML_PARAM.matcher(body);
-            while(paramMatcher.find()){
-                String paramName = paramMatcher.group(1).trim();
-                if("code".equals(paramName) || "replacement".equals(paramName)){
-                    String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(paramMatcher.group(3)).replaceAll("")).replaceAll("").trim();
+        for(DsmlInvoke inv : scanDsmlInvokes(text)){
+            List<String[]> params = scanDsmlParams(inv.body);
+            for(String[] p : params){
+                if("code".equals(p[0]) || "replacement".equals(p[0])){
+                    String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(p[2]).replaceAll("")).replaceAll("").trim();
                     if(!value.isEmpty()) candidate = value;
                 }
             }
@@ -839,19 +1000,59 @@ public final class AgentRunner{
         return candidate;
     }
 
-    private static String parseDsmlParameters(String body){
+    private static List<String[]> scanDsmlParams(String body){
+        List<String[]> params = new ArrayList<>();
+        if(body == null || body.isEmpty()) return params;
+        int pos = 0;
+        while(pos < body.length() && params.size() < MAX_DSML_PARAMS){
+            int marker = findDsmlMarker(body, "parameter", pos);
+            if(marker < 0) break;
+            int lt = body.lastIndexOf('<', marker);
+            if(lt < pos){
+                pos = marker + 9;
+                continue;
+            }
+            if(body.substring(lt + 1, marker).trim().startsWith("/")){
+                pos = marker + 9;
+                continue;
+            }
+            int gt = body.indexOf('>', marker);
+            if(gt < 0) break;
+            String header = body.substring(marker, gt);
+            String name = extractAttr(header, "name");
+            int valStart = gt + 1;
+            int nextParam = findNextOpenTag(body, "parameter", valStart);
+            int closeParam = findNextCloseTag(body, "parameter", valStart);
+            int closeInvoke = findNextCloseTag(body, "invoke", valStart);
+            int valEnd = body.length();
+            if(closeParam >= 0 && closeParam < valEnd) valEnd = closeParam;
+            if(closeInvoke >= 0 && closeInvoke < valEnd) valEnd = closeInvoke;
+            if(nextParam >= 0 && nextParam < valEnd) valEnd = nextParam;
+            if(name != null && !name.isEmpty()){
+                int cappedEnd = Math.min(valEnd, valStart + MAX_DSML_PARAM_CHARS);
+                params.add(new String[]{name, header, body.substring(valStart, cappedEnd)});
+            }
+            pos = Math.max(valEnd, valStart);
+            if(pos == closeParam){
+                int closeGt = body.indexOf('>', closeParam);
+                pos = closeGt >= 0 ? closeGt + 1 : body.length();
+            }
+        }
+        return params;
+    }
+
+    private static String parseDsmlParametersLinear(String body){
         StringBuilder json = new StringBuilder("{");
-        Matcher paramMatcher = DSML_PARAM.matcher(body);
         boolean first = true;
-        while(paramMatcher.find()){
-            String name = paramMatcher.group(1).trim();
-            String attrs = paramMatcher.group(2);
-            String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(paramMatcher.group(3)).replaceAll("")).replaceAll("");
+        for(String[] p : scanDsmlParams(body)){
+            String name = p[0];
+            String attrs = p[1];
+            String value = DSML_TRUNCATED_TAG.matcher(DSML_TAG.matcher(p[2]).replaceAll("")).replaceAll("");
             if(!first) json.append(',');
             first = false;
             OpenAIJson.quote(json, name);
             json.append(':');
-            boolean nonString = attrs != null && attrs.contains("string=\"false\"");
+            boolean nonString = attrs != null && DSML_NON_STRING_ATTR.matcher(attrs).find();
             String trimmed = value.trim();
             if(nonString && !trimmed.isEmpty() && isValidJsonLiteral(trimmed)){
                 json.append(trimmed);

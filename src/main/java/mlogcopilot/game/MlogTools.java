@@ -69,7 +69,8 @@ final class MlogTools{
                 relative.add(new LogicLink(link.x - target.x, link.y - target.y, link.name, true));
             }
         }
-        int bytes = LogicBlock.compress(code, relative).length;
+        String payload = validation.compiledCode != null && !validation.compiledCode.isEmpty() ? validation.compiledCode : code;
+        int bytes = LogicBlock.compress(payload, relative).length;
         put(result, "compressedBytes", bytes);
         put(result, "compressedLimit", 16000);
         put(result, "storage", target == null ? "estimate-without-links" : bytes > 16000 ? "exceeded" : "fits");
@@ -173,7 +174,7 @@ final class MlogTools{
     static JsonValue simulate(GameSnapshot snapshot, JsonValue args){
         ProcessorSnapshot target = snapshot.focusedProcessor;
         String src = code(snapshot, args);
-        boolean world = target != null ? target.privileged : args.getBoolean("world", false);
+        boolean world = target != null && target.privileged;
         int maxSteps = args.getInt("maxSteps", MlogSimulator.DEFAULT_MAX_STEPS);
         Map<String, Object> mockVars = new LinkedHashMap<>();
         String rawVars = args.getString("mockVars", "").trim();

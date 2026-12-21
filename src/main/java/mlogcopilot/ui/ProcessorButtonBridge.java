@@ -6,6 +6,7 @@ import arc.scene.ui.Button;
 import arc.scene.ui.layout.Table;
 import mindustry.Vars;
 import mindustry.game.EventType.Trigger;
+import mindustry.gen.Building;
 import mindustry.gen.Icon;
 import mindustry.ui.Styles;
 import mindustry.ui.fragments.BlockConfigFragment;
@@ -36,13 +37,15 @@ public final class ProcessorButtonBridge{
         try{
             BlockConfigFragment fragment = Vars.control.input.config;
             if(fragment == null) return;
-            mindustry.gen.Building selected = fragment.getSelected();
+            Building selected = fragment.getSelected();
             if(!(selected instanceof LogicBuild)) return;
             Table table = (Table)tableField.get(fragment);
             if(table == null || hasButton(table, "mlogcopilot-config")) return;
             Table toolbar = findToolbar(table);
-            toolbar.button(Icon.terminal, Styles.cleari, () -> dialog.show((LogicBuild)selected))
-                .size(40f).pad(3f).tooltip("@mlogcopilot.open").name("mlogcopilot-config");
+            toolbar.button(Icon.terminal, Styles.cleari, () -> {
+                Building cur = fragment.getSelected();
+                if(cur instanceof LogicBuild) dialog.show((LogicBuild)cur);
+            }).size(40f).pad(3f).tooltip("@mlogcopilot.open").name("mlogcopilot-config");
             toolbar.invalidateHierarchy();
             table.pack();
         }catch(ReflectiveOperationException | RuntimeException ignored){
@@ -83,7 +86,7 @@ public final class ProcessorButtonBridge{
         hud.visible(() -> Vars.control != null && Vars.control.input != null && Vars.control.input.config != null && Vars.control.input.config.getSelected() instanceof LogicBuild);
         hud.top().right();
         hud.button(Icon.logic, Styles.graySquarei, () -> {
-            var selected = Vars.control.input.config.getSelected();
+            Building selected = Vars.control.input.config.getSelected();
             if(selected instanceof LogicBuild) dialog.show((LogicBuild)selected);
         }).size(48f).tooltip("@mlogcopilot.open");
         hud.button(Icon.settings, Styles.graySquarei, MlogCopilotSettings::open).size(48f).tooltip("@mlogcopilot.settings");

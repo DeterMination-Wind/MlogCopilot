@@ -1,5 +1,7 @@
 package mlogcopilot.mlog;
 
+import mindustry.Vars;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -68,11 +70,21 @@ public final class SugarBridge{
         testCompilerOverride = compiler;
     }
 
+    private static Class<?> loadSugarClass(String className, boolean initialize) throws ClassNotFoundException{
+        try{
+            if(Vars.mods != null && Vars.mods.mainLoader() != null){
+                return Class.forName(className, initialize, Vars.mods.mainLoader());
+            }
+        }catch(Throwable ignored){
+        }
+        return Class.forName(className, initialize, SugarBridge.class.getClassLoader());
+    }
+
     public static boolean isAvailable(){
         Boolean override = testAvailableOverride;
         if(override != null) return override.booleanValue();
         try{
-            Class.forName(COMPILER_CLASS, false, SugarBridge.class.getClassLoader());
+            loadSugarClass(COMPILER_CLASS, false);
             return true;
         }catch(Throwable ignored){
             return false;
@@ -110,12 +122,12 @@ public final class SugarBridge{
         }
         try{
             try{
-                Class<?> statementsClass = Class.forName(STATEMENTS_CLASS);
+                Class<?> statementsClass = loadSugarClass(STATEMENTS_CLASS, true);
                 Method install = statementsClass.getMethod("installParsers");
                 install.invoke(null);
             }catch(Throwable ignored){
             }
-            Class<?> compilerClass = Class.forName(COMPILER_CLASS);
+            Class<?> compilerClass = loadSugarClass(COMPILER_CLASS, true);
             Method compileMethod = compilerClass.getMethod("compile", String.class);
             Object output = compileMethod.invoke(null, sugarCode == null ? "" : sugarCode);
             return CompileResult.success(output == null ? "" : output.toString());

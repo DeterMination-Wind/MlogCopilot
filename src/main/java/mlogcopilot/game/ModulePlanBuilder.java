@@ -18,7 +18,13 @@ public final class ModulePlanBuilder{
                 }
             }
         }
-        Collections.sort(selected, Comparator.comparingInt((ProcessorSnapshot p) -> p.y).thenComparingInt(p -> p.x).thenComparingInt(p -> p.id));
+        Collections.sort(selected, new Comparator<ProcessorSnapshot>(){
+            @Override public int compare(ProcessorSnapshot a, ProcessorSnapshot b){
+                if(a.y != b.y) return a.y < b.y ? -1 : 1;
+                if(a.x != b.x) return a.x < b.x ? -1 : 1;
+                return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+            }
+        });
         List<ModulePlan.ModuleEntry> entries = new ArrayList<ModulePlan.ModuleEntry>();
         Set<String> links = new LinkedHashSet<String>();
         List<String> warnings = new ArrayList<String>();

@@ -24,7 +24,7 @@ public class OpenAIJsonTest{
         String body = OpenAIJson.chatRequest(request, ProviderCapabilities.textOnly());
         assertTrue(!body.contains("\"tools\""));
         assertTrue(!body.contains("temperature"));
-        assertTrue(body.contains("response_format"));
+        assertTrue(!body.contains("response_format"));
     }
 
     @Test

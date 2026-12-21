@@ -1,6 +1,7 @@
 package mlogcopilot.ui;
 
 import arc.ApplicationListener;
+import arc.files.Fi;
 import arc.Core;
 import arc.Events;
 import arc.graphics.Color;
@@ -46,6 +47,10 @@ public final class CopilotDialog{
     private AskUserBridge bridge;
     private String lastValidatedSource = "";
     private String lastValidatedCompiled = "";
+    private boolean recoveryBannerDismissed;
+    private long draftDirtyAtMillis;
+    private BaseDialog activeModal;
+    private String pendingApplyHash = "";
     PlayerQuestion question;
 
     public CopilotDialog(){
@@ -61,11 +66,20 @@ public final class CopilotDialog{
             runner.shutdown();
         });
         if(Core.app != null){
+            // Explicitly implement all ApplicationListener methods: Mindustry's Android DEX desugars
+            // Java 8 default interface methods at minSdk 14, leaving un-overridden defaults abstract.
             Core.app.addListener(new ApplicationListener(){
+                @Override public void init(){}
+                @Override public void resize(int width, int height){}
+                @Override public void update(){}
                 @Override public void pause(){
                     autoSaveAllDirty();
-                    CopilotSettings.flush();
+                    DraftStore.awaitFlush(150L);
                 }
+                @Override public void resume(){}
+                @Override public void dispose(){}
+                @Override public void exit(){}
+                @Override public void fileDropped(Fi file){}
             });
         }
     }
@@ -74,14 +88,49 @@ public final class CopilotDialog{
         autoSaveAllDirty();
         cancelRequest();
         closeMcp();
+        if(question != null){
+            question.dismiss("World reset");
+            question = null;
+        }
+        hideActiveModal();
         if(view.isShown()) view.hide();
         processor = null;
         editor = null;
+        targetKey = -1;
         detached = privileged = false;
+        lastValidatedSource = "";
+        lastValidatedCompiled = "";
+        pendingApplyHash = "";
+        recoveryBannerDismissed = false;
+        draftDirtyAtMillis = 0L;
+        DraftStore.resetCache();
         sessionsByPos.clear();
         activeSessionByPos.clear();
         nextSessionIndex = 1;
         state = createFreshSession("");
+    }
+
+    private void hideActiveModal(){
+        BaseDialog modal = activeModal;
+        activeModal = null;
+        if(modal != null && modal.isShown()){
+            modal.hide();
+        }
+    }
+
+    private void showModal(BaseDialog modal){
+        hideActiveModal();
+        activeModal = modal;
+        modal.hidden(() -> {
+            if(activeModal == modal) activeModal = null;
+        });
+        modal.show();
+    }
+
+    private static boolean resolvePrivileged(LogicBuild build, LogicDialog logic){
+        Object privField = field(logic, "privileged");
+        if(privField instanceof Boolean) return ((Boolean)privField).booleanValue();
+        return build != null && build.block != null && build.block.privileged;
     }
 
     public void show(LogicBuild build){ select(build, null); }
@@ -140,8 +189,7 @@ public final class CopilotDialog{
         if(sameProcessor || sameEditor){
             editor = logic;
             detached = false;
-            privileged = logic != null ? Boolean.TRUE.equals(field(logic, "privileged")) :
-                build != null && build.block != null && build.block.privileged;
+            privileged = resolvePrivileged(build, logic);
             String latest = readTarget();
             if(state.running() || !state.base.equals(state.code) || state.base.equals(latest)){
                 reopen();
@@ -215,8 +263,7 @@ public final class CopilotDialog{
         processor = build;
         editor = logic;
         detached = false;
-        privileged = logic != null ? Boolean.TRUE.equals(field(logic, "privileged")) :
-            build != null && build.block != null && build.block.privileged;
+        privileged = resolvePrivileged(build, logic);
 
         targetKey = (build != null && build.isValid()) ? build.pos() : -1;
         int nextKey = targetKey;
@@ -304,7 +351,11 @@ public final class CopilotDialog{
                     else q.dismiss("Session closed");
                 })).build();
             s.handle = runner.start(request, event -> Core.app.post(() -> {
-                if(current(s, epoch)) s.event(event);
+                if(current(s, epoch)){
+                    s.event(event);
+                    String live = s.agentSession.liveDraft();
+                    if(!live.isEmpty()) DraftStore.saveRecoveryAsync(target(), s.prompt, live);
+                }
             }), result -> Core.app.post(() -> {
                 if(!current(s, epoch)) return;
                 s.finish(result);
@@ -482,8 +533,8 @@ public final class CopilotDialog{
     private void confirm(String message, Runnable action){
         BaseDialog dialog = new BaseDialog("@confirm");
         final boolean[] fired = {false};
-        dialog.cont.pane(Styles.smallPane, t -> t.add(message).wrap().growX().pad(8f))
-            .grow().minSize(0f).maxWidth(500f).maxHeight(180f).get().setScrollingDisabled(true, false);
+        dialog.cont.pane(Styles.smallPane, t -> t.add(message).wrap().growX().minWidth(0f).pad(8f))
+            .grow().minSize(0f).maxWidth(500f).maxHeight(Math.max(120f, Math.min(220f, Workbench.height() - 130f))).get().setScrollingDisabled(true, false);
         dialog.buttons.defaults().minWidth(0f).maxWidth(185f).growX().height(48f).pad(2f);
         dialog.buttons.button("@cancel", Styles.grayt, dialog::hide);
         dialog.buttons.button("@ok", Styles.flatBordert, () -> {
@@ -493,7 +544,7 @@ public final class CopilotDialog{
             action.run();
         }).name("mlogcopilot-confirm");
         dialog.addCloseListener();
-        dialog.show();
+        showModal(dialog);
     }
 
     void apply(){
@@ -576,6 +627,11 @@ public final class CopilotDialog{
                 if(!payload.trim().isEmpty() && (saved == null || saved.trim().isEmpty())){
                     throw new IllegalStateException("Editor canvas cleared unexpectedly");
                 }
+                int expectedInstr = MlogLexer.scan(payload).instructionCount;
+                int actualInstr = MlogLexer.scan(saved).instructionCount;
+                if(expectedInstr > 0 && actualInstr < expectedInstr){
+                    throw new IllegalStateException("Editor canvas truncated instructions (" + actualInstr + "/" + expectedInstr + ")");
+                }
                 state.base = saved == null ? "" : saved;
             }catch(RuntimeException ex){
                 try{
@@ -592,11 +648,18 @@ public final class CopilotDialog{
                 if(payload == null) return;
                 compiledSugar = true;
             }
-            String liveCurrent = processor == null || processor.code == null ? previous : processor.code;
-            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(liveCurrent), payload);
+            String payloadHash = Hashing.sha256(payload);
+            if(!restoring && payloadHash.equals(pendingApplyHash)){
+                state.status = tr("pending");
+                return;
+            }
+            ApplyResult result = ProcessorApplier.apply(processor, Hashing.sha256(previous), payload);
             if(!result.isSuccess()){ error(result.message); return; }
             pending = result.status == ApplyStatus.UNKNOWN;
-            if(!pending){
+            if(pending){
+                pendingApplyHash = payloadHash;
+            }else{
+                pendingApplyHash = "";
                 state.base = payload;
             }
         }
@@ -607,31 +670,97 @@ public final class CopilotDialog{
             state.code = state.base;
         }
         state.undo = restoring ? null : previous;
+        if(!pending && !restoring){
+            DraftStore.clearRecovery();
+            recoveryBannerDismissed = false;
+        }
         state.failed = false;
         state.diagnostic = "";
         state.status = tr(pending ? "pending" : restoring ? (editor != null && editor.isShown() ? "status.editor-restored" : "status.restored") : editor != null && editor.isShown() ? "status.editor-applied" : "applied");
         view.select(1);
     }
 
+    void markDraftDirty(){
+        draftDirtyAtMillis = System.currentTimeMillis();
+    }
+
+    void pollAutoCache(){
+        if(draftDirtyAtMillis == 0L) return;
+        if(System.currentTimeMillis() - draftDirtyAtMillis < 1500L) return;
+        draftDirtyAtMillis = 0L;
+        if(state != null && state.code != null && !state.code.trim().isEmpty() && !state.code.equals(state.base)){
+            DraftStore.saveRecoveryAsync(target(), state.prompt, state.code);
+        }
+    }
+
+    void flushAutoCache(){
+        draftDirtyAtMillis = 0L;
+        if(state != null && state.code != null && !state.code.trim().isEmpty() && !state.code.equals(state.base)){
+            DraftStore.saveRecoveryAsync(target(), state.prompt, state.code);
+        }
+    }
+
+    DraftStore.RecoverySnapshot pendingRecoveryBanner(){
+        if(recoveryBannerDismissed || state == null || state.running()) return null;
+        if(state.agentSession.hasHistory() || !sameCode(state.code, state.base)) return null;
+        DraftStore.RecoverySnapshot snap = DraftStore.loadRecoveryCached();
+        if(snap == null || snap.code.trim().isEmpty()) return null;
+        if(sameCode(snap.code, state.code)) return null;
+        return snap;
+    }
+
+    void applyRecoveryBanner(DraftStore.RecoverySnapshot snap){
+        if(snap == null) return;
+        recoveryBannerDismissed = true;
+        if((state.prompt == null || state.prompt.trim().isEmpty()) && !snap.prompt.isEmpty()){
+            state.prompt = snap.prompt;
+        }
+        loadCodeIntoDraft(snap.code, tr("draft-recovered"));
+    }
+
+    void dismissRecoveryBanner(){
+        recoveryBannerDismissed = true;
+        if(visible()) view.rebuild();
+    }
+
     private void autoSaveSession(Session s){
-        if(s == null || s.code == null || s.code.trim().isEmpty()) return;
-        if(s.code.equals(s.base) && !s.agentSession.hasHistory()) return;
-        DraftStore.saveRecovery(target(), s.prompt, s.code);
+        if(s == null) return;
+        String candidate = s.code;
+        if((candidate == null || candidate.trim().isEmpty() || candidate.equals(s.base)) && !s.agentSession.liveDraft().isEmpty()){
+            candidate = s.agentSession.liveDraft();
+        }
+        if(candidate == null || candidate.trim().isEmpty()) return;
+        if(candidate.equals(s.base) && !s.agentSession.hasHistory()) return;
+        DraftStore.saveRecovery(target(), s.prompt, candidate);
     }
 
     private void autoSaveAllDirty(){
-        if(state != null && state.code != null && !state.code.trim().isEmpty() && !state.code.equals(state.base)){
-            DraftStore.saveRecovery(target(), state.prompt, state.code);
-            return;
-        }
         for(List<Session> list : sessionsByPos.values()){
             for(Session s : list){
-                if(s != null && s.code != null && !s.code.trim().isEmpty() && !s.code.equals(s.base)){
-                    DraftStore.saveRecovery(target(), s.prompt, s.code);
-                    return;
+                if(s == null || s == state) continue;
+                String candidate = dirtyCandidate(s);
+                if(candidate != null){
+                    DraftStore.saveRecovery("#" + s.index + " " + target(), s.prompt, candidate);
                 }
             }
         }
+        if(state != null){
+            String candidate = dirtyCandidate(state);
+            if(candidate != null){
+                DraftStore.saveRecovery(target(), state.prompt, candidate);
+            }
+        }
+    }
+
+    private static String dirtyCandidate(Session s){
+        if(s == null) return null;
+        String candidate = s.code;
+        if((candidate == null || candidate.trim().isEmpty() || candidate.equals(s.base)) && !s.agentSession.liveDraft().isEmpty()){
+            candidate = s.agentSession.liveDraft();
+        }
+        if(candidate == null || candidate.trim().isEmpty()) return null;
+        if(candidate.equals(s.base) && !s.agentSession.hasHistory()) return null;
+        return candidate;
     }
 
     void openDraftManager(){
@@ -647,7 +776,7 @@ public final class CopilotDialog{
             nameField.setMaxLength(80);
             root.table(saveRow -> {
                 saveRow.add(nameField).growX().minWidth(0f).height(42f).padRight(6f);
-                saveRow.button(tr("save-btn"), Icon.save, Styles.logict, () -> {
+                saveRow.button(tr("save-btn"), Styles.flatBordert, () -> {
                     String saved = DraftStore.saveDraft(nameField.getText(), state.code);
                     if(saved.startsWith("ERR:")){
                         Vars.ui.showInfo(plain(saved.substring(4)));
@@ -656,7 +785,7 @@ public final class CopilotDialog{
                         dialog.hide();
                         openDraftManager();
                     }
-                }).disabled(b -> state.code == null || state.code.trim().isEmpty()).height(42f).padLeft(2f);
+                }).disabled(b -> state.code == null || state.code.trim().isEmpty()).width(104f).height(42f).padLeft(2f);
             }).growX().padBottom(10f).row();
 
             DraftStore.RecoverySnapshot recovery = DraftStore.loadRecovery();
@@ -676,10 +805,10 @@ public final class CopilotDialog{
                             loadCodeIntoDraft(recovery.code, tr("draft-recovered"));
                             dialog.hide();
                         }).height(36f).growX().padRight(4f);
-                        btns.button("@copy", Styles.cleart, () -> {
+                        btns.button(Icon.copy, Styles.cleari, () -> {
                             Core.app.setClipboardText(Workbench.cleanCodeForClipboard(recovery.code));
                             state.status = tr("copied");
-                        }).height(36f).padRight(4f);
+                        }).size(36f).padRight(4f);
                         btns.button(Icon.trash, Styles.cleari, () -> {
                             DraftStore.clearRecovery();
                             dialog.hide();
@@ -696,7 +825,7 @@ public final class CopilotDialog{
                     AgentSession.Checkpoint cp = checkpoints.get(i);
                     root.table(Styles.black6, row -> {
                         row.margin(6f);
-                        String title = (cp.label.isEmpty() ? "Checkpoint" : cp.label)
+                        String title = plain(cp.label.isEmpty() ? "Checkpoint" : cp.label)
                             + "  [gray]" + DraftStore.formatTimestamp(cp.createdAtMillis) + "[]";
                         row.add(title).wrap().growX().minWidth(0f).left().padRight(6f);
                         row.button(tr("load-btn"), Styles.flatBordert, () -> {
@@ -713,7 +842,7 @@ public final class CopilotDialog{
             }
 
             root.add(tr("saved-section")).color(Pal.accent).padBottom(4f).row();
-            List<DraftStore.SavedDraft> savedDrafts = DraftStore.listSaved();
+            List<DraftStore.SavedDraft> savedDrafts = DraftStore.listSavedMeta();
             if(savedDrafts.isEmpty()){
                 root.add(tr("saved-empty")).color(Color.lightGray).wrap().growX().minWidth(0f).left().padBottom(6f).row();
             }else{
@@ -727,12 +856,22 @@ public final class CopilotDialog{
                                 .left().row();
                         }).growX().minWidth(0f).padRight(6f);
                         row.button(tr("load-btn"), Styles.flatBordert, () -> {
-                            loadCodeIntoDraft(item.code, tr("draft-loaded").replace("{0}", item.fileName));
+                            String loaded = DraftStore.readSavedCode(item.fileName);
+                            if(loaded == null){
+                                Vars.ui.showInfo(plain(tr("saved-empty")));
+                                dialog.hide();
+                                openDraftManager();
+                                return;
+                            }
+                            loadCodeIntoDraft(loaded, tr("draft-loaded").replace("{0}", item.fileName));
                             dialog.hide();
                         }).height(34f).padRight(4f);
                         row.button(Icon.copy, Styles.cleari, () -> {
-                            Core.app.setClipboardText(Workbench.cleanCodeForClipboard(item.code));
-                            state.status = tr("copied");
+                            String loaded = DraftStore.readSavedCode(item.fileName);
+                            if(loaded != null){
+                                Core.app.setClipboardText(Workbench.cleanCodeForClipboard(loaded));
+                                state.status = tr("copied");
+                            }
                         }).size(34f).padRight(2f);
                         row.button(Icon.trash, Styles.cleari, () -> {
                             DraftStore.deleteSaved(item.fileName);
@@ -742,10 +881,10 @@ public final class CopilotDialog{
                     }).growX().padBottom(4f).row();
                 }
             }
-        }).width(dialogWidth).maxHeight(Math.max(200f, Workbench.height() - 160f)).grow().get().setScrollingDisabled(true, false);
+        }).width(dialogWidth).maxHeight(Math.max(120f, Workbench.height() - 130f)).grow().get().setScrollingDisabled(true, false);
         dialog.buttons.button("@close", Styles.grayt, dialog::hide).size(160f, 46f);
         dialog.addCloseListener();
-        dialog.show();
+        showModal(dialog);
     }
 
     private void loadCodeIntoDraft(String code, String statusText){
@@ -784,7 +923,7 @@ public final class CopilotDialog{
         BaseDialog dialog = new BaseDialog("AskUser MCP");
         dialog.cont.pane(Styles.smallPane, t -> {
             t.defaults().growX().pad(6f);
-            t.add(tr("mcp-help")).wrap().color(Color.lightGray).row();
+            t.add(tr("mcp-help")).wrap().minWidth(0f).color(Color.lightGray).row();
             if(bridge != null){
                 t.button(tr("mcp-copy"), Styles.flatt, () -> {
                     if(bridge != null) Core.app.setClipboardText(bridge.connection());
@@ -803,9 +942,9 @@ public final class CopilotDialog{
                     }
                 }).height(48f);
             }
-        }).grow().maxWidth(520f).get().setScrollingDisabled(true, false);
+        }).grow().maxWidth(520f).maxHeight(Math.max(120f, Workbench.height() - 130f)).get().setScrollingDisabled(true, false);
         dialog.addCloseButton();
-        dialog.show();
+        showModal(dialog);
     }
 
     private void closeMcp(){

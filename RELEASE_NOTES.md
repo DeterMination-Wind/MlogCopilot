@@ -4,6 +4,20 @@
 
 ## 中文
 
+### Android 启动崩溃热修复、自动缓存恢复与全面稳定性加固（v0.3.3）
+
+- **修复 Android 端 `AbstractMethodError` 启动崩溃与 `minSdk 14` 全量兼容**：
+  - 显式实现 `arc.ApplicationListener` 全部 8 个回调方法，移除 `src/main/java` 中残留的 Java 8+ API（`Comparator.comparing*`、`Double.isFinite`、`default` 接口方法），并为 `d8` 补齐 `--classpath` 脱糖依赖
+  - 新增静态扫描单元测试防止后续引入 Android API 24+ 符号；`SugarBridge` 优先从 `Vars.mods.mainLoader()` 加载以兼容 Android `DexClassLoader`
+- **新增全程自动缓存与崩溃恢复横幅**：
+  - Agent 每轮修改草稿、手动编辑（1.5s 异步防抖）、切换标签页、关闭工作台、切后台（有界 150ms flush）或切图前均自动原子落盘；支持 `codeHash` 防撕裂校验、损坏 meta 降级、密钥脱敏、惰性列表元数据加载与 Windows 保留文件名/路径穿越防护
+  - 重启游戏打开工作台后顶部自动展示恢复横幅，一键恢复崩溃前的代码与提示词
+- **纯 CPU 仿真沙盒、并发与协议加固**：
+  - `MlogSimulator` 改为纯 CPU 沙盒（主线程编组组装、5 秒超时与允许指令白名单），屏蔽世界/单位/建筑副作用并报告 `skippedOps`；禁用 LLM 自行提权 `world` 标志
+  - `AgentRunner` 修复取消竞态（`AtomicReference` + 线程封闭）、线性化 DSML 扫描防止 ReDoS 并忽略代码块内误触发；`SseHttpClient` 限制断连线程池并增强密钥脱敏与 HTTP-date `Retry-After`；`OpenAIJson` 移除非工具模式下的隐式 `response_format: json_object`；`ModelLimits` 修正 `glm-4.6` 与 `o1/o3/o4` 锚定匹配；`ProcessorApplier` 增加联机 PvP 队伍权限校验；`AskUserBridge` 增加 1.5s 读超时与常量时间 Token 校验
+- **移动端与弹窗 UI 优化**：
+  - 窄屏手机（`< 430px`）自动切换双行操作栏避免按钮挤压；修复 `SettingsDialog` 防重入叠窗、草稿管理弹窗 `@copy` 字面量与 `Save` 按钮图标重叠问题
+
 ### 关键崩溃修复与持久化增强（v0.3.2）
 
 - **修复点击「应用 / 诊断」必现的 15 秒主线程自死锁（Windows 崩溃 / Android ANR）**：
@@ -22,6 +36,15 @@
   - 修复 `Hashing`（`StandardCharsets`）与 `AskUserBridge`（`try(Socket)`）在低版本 Android API 14–18 下的兼容性，补齐会话代际防串扰、防双击确认、联机 `ApplyStatus.UNKNOWN` 保护与处理器失效判空
 
 ## English
+
+### Android Startup Crash Hotfix & Auto-Cache Recovery (v0.3.3)
+
+- **Continuous Auto-Caching & Instant Reopen Recovery Banner**:
+  - Automatically persists draft updates asynchronously in the background on every mid-run `DraftBuffer` update, manual draft edit (1.5s debounce), tab switch, dialog hide, app pause, and world reset
+  - Reopening the workbench after a crash immediately displays a top recovery banner with timestamp and line count for one-tap code & prompt restoration
+
+- **Fixed Android `AbstractMethodError: arc.ApplicationListener.update()` Crash**:
+  - Explicitly implemented all 8 `arc.ApplicationListener` methods in `CopilotDialog` so Mindustry's `minSdk 14` desugared Android DEX never hits an unimplemented Java 8 `default` interface method on frame update
 
 ### Critical Crash Fixes & Persistence Improvements (v0.3.2)
 

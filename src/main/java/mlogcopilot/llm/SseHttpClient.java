@@ -8,21 +8,43 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.Charset;
-import java.util.Locale;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 public final class SseHttpClient{
     private static final Charset UTF_8 = Charset.forName("UTF-8");
     private static final int MAX_TRANSIENT_RETRIES = 2;
+    private static final Pattern BEARER_PATTERN = Pattern.compile("Bearer\\s+[A-Za-z0-9._~+/=-]{12,}");
+    private static final ExecutorService DISCONNECT_POOL = new ThreadPoolExecutor(
+        0, 2, 30L, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<Runnable>(4),
+        new ThreadFactory(){
+            @Override public Thread newThread(Runnable r){
+                Thread t = new Thread(r, "MlogCopilot-disconnect");
+                t.setDaemon(true);
+                return t;
+            }
+        },
+        new ThreadPoolExecutor.DiscardPolicy()
+    );
 
     public interface EventConsumer{
         void accept(String eventName, String data);
-        default boolean completed(){ return false; }
+        boolean completed();
     }
 
     public static final class HttpStatusException extends IOException{
@@ -71,7 +93,7 @@ public final class SseHttpClient{
         Map<String, String> extra = new LinkedHashMap<String, String>();
         if(!isOpenCodeEndpoint(endpoint)) return extra;
         if(!hasHeaderIgnoreCase(existingHeaders, "User-Agent")){
-            extra.put("User-Agent", "MlogCopilot/0.3.1");
+            extra.put("User-Agent", "MlogCopilot/0.3.3");
         }
         if(!hasHeaderIgnoreCase(existingHeaders, "x-opencode-client")){
             extra.put("x-opencode-client", "mlog-copilot");
@@ -88,12 +110,12 @@ public final class SseHttpClient{
         return extra;
     }
 
-
     public static void post(LlmRequest request, String body, EventConsumer consumer) throws Exception{
         int maxRetries = (request.maxOutputTokens > 0 && request.maxOutputTokens <= 64 && request.timeoutMillis <= 30_000)
             ? 0 : MAX_TRANSIENT_RETRIES;
         long backoffMs = 800L;
         for(int attempt = 0; ; attempt++){
+            checkCancelled(request);
             boolean[] emitted = {false};
             EventConsumer tracked = new EventConsumer(){
                 @Override public void accept(String eventName, String data){
@@ -107,6 +129,7 @@ public final class SseHttpClient{
                 return;
             }catch(HttpStatusException httpErr){
                 if(!emitted[0] && attempt < maxRetries && httpErr.isTransient()){
+                    checkCancelled(request);
                     long wait = httpErr.retryAfterMillis > 0L ? Math.min(httpErr.retryAfterMillis, 10_000L) : backoffMs;
                     sleepCancellable(request, wait);
                     backoffMs = Math.min(backoffMs * 2L, 5000L);
@@ -115,6 +138,7 @@ public final class SseHttpClient{
                 throw httpErr;
             }catch(IOException ioErr){
                 if(!emitted[0] && attempt < maxRetries && !(ioErr instanceof SocketTimeoutException) && isRetryableIo(ioErr)){
+                    checkCancelled(request);
                     sleepCancellable(request, backoffMs);
                     backoffMs = Math.min(backoffMs * 2L, 5000L);
                     continue;
@@ -162,7 +186,7 @@ public final class SseHttpClient{
         if(!"https".equals(url.getProtocol()) && !"http".equals(url.getProtocol())){
             throw new IOException("Expected an HTTP or HTTPS provider endpoint");
         }
-        HttpURLConnection connection = (HttpURLConnection)url.openConnection();
+        final HttpURLConnection connection = (HttpURLConnection)url.openConnection();
         connection.setRequestMethod("POST");
         connection.setDoOutput(true);
         connection.setInstanceFollowRedirects(false);
@@ -178,6 +202,15 @@ public final class SseHttpClient{
         for(Map.Entry<String, String> header : resolveOpenCodeHeaders(endpoint, request.headers).entrySet()){
             connection.setRequestProperty(header.getKey(), header.getValue());
         }
+
+        final AtomicBoolean disconnected = new AtomicBoolean(false);
+        final Runnable safeDisconnect = new Runnable(){
+            @Override public void run(){
+                if(disconnected.compareAndSet(false, true)){
+                    try{ connection.disconnect(); }catch(Throwable ignored){}
+                }
+            }
+        };
 
         // URLConnection may block even after Thread.interrupt(). Only the caller dispatches
         // callbacks, so cancelled requests cannot deliver late tool calls to another run.
@@ -195,7 +228,7 @@ public final class SseHttpClient{
                     Thread.currentThread().interrupt();
                 }
             }finally{
-                connection.disconnect();
+                safeDisconnect.run();
             }
         });
         reader.start();
@@ -233,13 +266,20 @@ public final class SseHttpClient{
                 if(json != null) json.append(chunk);
                 else parser.feed(chunk);
             }
+            finished = true;
         }catch(IOException | RuntimeException failure){
             String message = failure.getMessage();
-            if(!key.isEmpty() && message != null && message.contains(key)){
-                String redacted = message.replace(key, "[redacted]");
+            String redacted = redactSecrets(message, key);
+            if(message != null && !message.equals(redacted)){
                 if(failure instanceof HttpStatusException){
                     HttpStatusException he = (HttpStatusException)failure;
                     throw new HttpStatusException(he.statusCode, he.retryAfterMillis, redacted);
+                }
+                if(failure instanceof SocketTimeoutException){
+                    throw new SocketTimeoutException(redacted);
+                }
+                if(failure instanceof IllegalStateException){
+                    throw new IllegalStateException(redacted);
                 }
                 throw new IOException(redacted);
             }
@@ -248,9 +288,21 @@ public final class SseHttpClient{
             if(!finished && reader.isAlive()){
                 reader.interrupt();
                 // disconnect() itself may block behind the read lock on some JDKs.
-                daemon("MlogCopilot-disconnect", connection::disconnect).start();
+                DISCONNECT_POOL.execute(safeDisconnect);
             }
         }
+    }
+
+    public static String redactSecrets(String message, String key){
+        if(message == null || message.isEmpty()) return message;
+        String out = message;
+        if(key != null && !key.isEmpty() && out.contains(key)){
+            out = out.replace(key, "[redacted]");
+        }
+        if(out.contains("Bearer ")){
+            out = BEARER_PATTERN.matcher(out).replaceAll("Bearer [redacted]");
+        }
+        return out;
     }
 
     private static final Object EOF = new Object();
@@ -301,8 +353,18 @@ public final class SseHttpClient{
             double seconds = Double.parseDouble(trimmed);
             return seconds > 0 ? (long)(seconds * 1000.0) : 0L;
         }catch(NumberFormatException ignored){
-            return 0L;
         }
+        try{
+            SimpleDateFormat rfc7231 = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US);
+            rfc7231.setTimeZone(TimeZone.getTimeZone("GMT"));
+            Date parsed = rfc7231.parse(trimmed);
+            if(parsed != null){
+                long delta = parsed.getTime() - System.currentTimeMillis();
+                return delta > 0L ? Math.min(delta, 10_000L) : 0L;
+            }
+        }catch(ParseException ignored){
+        }
+        return 0L;
     }
 
     private static String errorDetail(InputStream input) throws IOException{
@@ -318,7 +380,7 @@ public final class SseHttpClient{
             try{
                 detail = ProviderStream.errorMessage(JsonSupport.parse(detail), "Provider rejected the request");
             }catch(RuntimeException malformed){
-                return "Invalid error response from provider";
+                detail = detail.replace('\r', ' ').replace('\n', ' ');
             }
         }
         return detail.substring(0, Math.min(detail.length(), 512));

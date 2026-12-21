@@ -53,8 +53,19 @@ public final class SettingsDialog{
     private String pendingDetectedModel = "";
     private int pendingDetectedContextWindow = 0;
 
+    private static BaseDialog activeDialog;
+
     public static void show(){
-        new SettingsDialog().dialog.show();
+        if(activeDialog != null && activeDialog.isShown()){
+            activeDialog.toFront();
+            return;
+        }
+        SettingsDialog instance = new SettingsDialog();
+        activeDialog = instance.dialog;
+        instance.dialog.hidden(() -> {
+            if(activeDialog == instance.dialog) activeDialog = null;
+        });
+        instance.dialog.show();
     }
 
     private SettingsDialog(){
@@ -419,6 +430,7 @@ public final class SettingsDialog{
             ProviderProbe.Outcome outcome = ProviderProbe.runDetailed(provider, request);
             String error = outcome.key;
             long elapsed = (System.nanoTime() - start) / 1000000L;
+            if(cancelled.get()) return;
             ModelLimits.ProbeResult detected = error.isEmpty()
                 ? ModelLimits.detect(request.endpoint, request.apiKey, request.model, 5000)
                 : null;

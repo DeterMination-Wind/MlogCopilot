@@ -170,7 +170,10 @@ final class WorkflowTools{
         JsonSupport.put(out, "instructionCount", validation.instructionCount);
         JsonSupport.put(out, "maxInstructions", mindustry.logic.LExecutor.maxInstructions);
         JsonValue diagnostics = JsonSupport.array();
-        for(MlogDiagnostic d : validation.diagnostics){
+        int maxDiag = 40;
+        int totalDiag = validation.diagnostics.size();
+        for(int i = 0; i < totalDiag && i < maxDiag; i++){
+            MlogDiagnostic d = validation.diagnostics.get(i);
             JsonValue item = JsonSupport.object();
             JsonSupport.put(item, "severity", d.severity.name());
             JsonSupport.put(item, "line", d.line);
@@ -179,6 +182,9 @@ final class WorkflowTools{
             diagnostics.size++;
         }
         JsonSupport.put(out, "diagnostics", diagnostics);
+        if(totalDiag > maxDiag){
+            JsonSupport.put(out, "truncatedCount", totalDiag - maxDiag);
+        }
         return out;
     }
 

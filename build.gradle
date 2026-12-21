@@ -3,7 +3,7 @@ plugins{
 }
 
 group = "mlogcopilot"
-version = "0.3.2"
+version = "0.3.3"
 
 sourceSets.main.java.srcDirs = ["src/main/java"]
 sourceSets.test.java.srcDirs = ["src/test/java"]
@@ -122,7 +122,9 @@ tasks.register("androidDex"){
         delete dexDir
         dexDir.mkdirs()
         def input = tasks.named("jarDesktop").get().archiveFile.get().asFile
-        def command = [d8.absolutePath, "--min-api", "14", "--release", "--lib", androidJar.absolutePath, "--output", dexDir.absolutePath, input.absolutePath]
+        def command = [d8.absolutePath, "--min-api", "14", "--release", "--lib", androidJar.absolutePath]
+        if(gameJar.isFile()) command.addAll(["--classpath", gameJar.absolutePath])
+        command.addAll(["--output", dexDir.absolutePath, input.absolutePath])
         def process = new ProcessBuilder(command).redirectErrorStream(true).start()
         def output = process.inputStream.getText("UTF-8")
         if(process.waitFor() != 0) throw new GradleException("D8 failed: ${output}")

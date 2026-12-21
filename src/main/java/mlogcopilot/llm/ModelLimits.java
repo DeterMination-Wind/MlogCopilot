@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Probes OpenAI-compatible {@code /models} endpoints (and falls back to known model limits)
@@ -19,6 +20,7 @@ public final class ModelLimits{
     public static final int AUTO = 0;
     public static final int MAX_MANUAL_OUTPUT_TOKENS = 1_048_576;
     public static final int MIN_CONTEXT_WINDOW = 16_384;
+    private static final Pattern OPENAI_O_SERIES = Pattern.compile("(^|[/_:-])(o1|o3|o4)([/_:-]|$)");
     public static final int DEFAULT_CONTEXT_WINDOW = 128_000;
     private static final int MAX_MODELS_BYTES = 512 * 1024;
     private static final Charset UTF_8 = Charset.forName("UTF-8");
@@ -176,12 +178,13 @@ public final class ModelLimits{
         if(m.isEmpty()) return 0;
         // OpenAI
         if(m.contains("gpt-5")) return 128_000;
-        if(m.contains("o1") || m.contains("o3") || m.contains("o4")) return 100_000;
+        if(OPENAI_O_SERIES.matcher(m).find()) return 100_000;
         if(m.contains("gpt-4.1")) return 32_768;
         if(m.contains("gpt-4o")) return 16_384;
         // Anthropic Claude (4.6 / 4.8 / 5.x -> 128K; 3.7 / 4.0 / 4.5 -> 64K)
+        boolean isClaude = m.contains("claude") || m.contains("opus") || m.contains("sonnet");
         if(m.contains("claude-5") || m.contains("opus-5") || m.contains("sonnet-5")
-            || m.contains("4-6") || m.contains("4.6") || m.contains("4-8") || m.contains("4.8")) return 128_000;
+            || (isClaude && (m.contains("4-6") || m.contains("4.6") || m.contains("4-8") || m.contains("4.8")))) return 128_000;
         if(m.contains("claude-4") || m.contains("claude-sonnet-4") || m.contains("claude-opus-4")
             || m.contains("claude-haiku-4") || m.contains("claude-3-7") || m.contains("claude-3.7")) return 64_000;
         if(m.contains("claude-3-5") || m.contains("claude-3.5")) return 8_192;
@@ -232,7 +235,7 @@ public final class ModelLimits{
         if(m.contains("claude-4") || m.contains("claude-sonnet-4") || m.contains("claude-opus-4")
             || m.contains("claude-haiku-4") || m.contains("claude-3-7") || m.contains("claude-3.7")
             || m.contains("claude-3-5") || m.contains("claude-3.5")
-            || m.contains("o1") || m.contains("o3") || m.contains("o4")
+            || OPENAI_O_SERIES.matcher(m).find()
             || m.contains("glm-5") || m.contains("glm-4.6") || m.contains("glm-4.7")
             || m.contains("minimax-m2")) return 200_000;
         // 128K-class models

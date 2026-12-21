@@ -301,6 +301,11 @@ final class ContextCompactor{
                 || lower.contains("too many tokens")
                 || lower.contains("exceeds the maximum number of tokens")
                 || lower.contains("token limit")
+                || lower.contains("reduce the length of the messages")
+                || lower.contains("max_prompt_tokens")
+                || lower.contains("context_window_exceeded")
+                || lower.contains("num_ctx")
+                || lower.contains("string too long")
                 || (lower.contains("request too large") && (lower.contains("token") || lower.contains("413") || lower.contains("400")))){
                 return true;
             }

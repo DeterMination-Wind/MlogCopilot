@@ -6,11 +6,44 @@ import arc.util.serialization.JsonValue.ValueType;
 import arc.util.serialization.JsonWriter;
 
 public final class JsonSupport{
+    private static final int MAX_NESTING_DEPTH = 64;
+
     private JsonSupport(){
     }
 
     public static JsonValue parse(String value){
-        return new JsonReader().parse(value == null ? "{}" : value);
+        String raw = value == null ? "{}" : value;
+        checkNestingDepth(raw);
+        return new JsonReader().parse(raw);
+    }
+
+    private static void checkNestingDepth(String raw){
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        int len = raw.length();
+        for(int i = 0; i < len; i++){
+            char c = raw.charAt(i);
+            if(inString){
+                if(escaped){
+                    escaped = false;
+                }else if(c == '\\'){
+                    escaped = true;
+                }else if(c == '"'){
+                    inString = false;
+                }
+                continue;
+            }
+            if(c == '"'){
+                inString = true;
+            }else if(c == '{' || c == '['){
+                if(++depth > MAX_NESTING_DEPTH){
+                    throw new IllegalArgumentException("JSON nesting exceeds maximum depth of " + MAX_NESTING_DEPTH);
+                }
+            }else if(c == '}' || c == ']'){
+                if(depth > 0) depth--;
+            }
+        }
     }
 
     public static JsonValue object(){

@@ -76,7 +76,9 @@ final class Workbench extends BaseDialog{
                 owner.start();
             }
         });
+        hidden(owner::flushAutoCache);
         update(() -> {
+            owner.pollAutoCache();
             if(isShown() && !Core.input.isShowingTextInput()
                 && !(Core.scene.getKeyboardFocus() instanceof TextField)
                 && (layout != layout(width(), height()) || column != columnWidth(width()))){
@@ -127,6 +129,7 @@ final class Workbench extends BaseDialog{
     }
 
     void select(int index){
+        owner.flushAutoCache();
         tab = index;
         if(isShown()) rebuild();
     }
@@ -157,7 +160,32 @@ final class Workbench extends BaseDialog{
             head.button(Icon.downOpen, Styles.cleari, this::hide).size(42f).tooltip("@mlogcopilot.minimize");
         }).growX().row();
         root.add(new Bar(() -> "", () -> s.failed ? Pal.remove : Pal.accent, () -> s.progress))
-            .height(5f).growX().padBottom(low ? 3f : 9f).row();
+            .height(5f).growX().padBottom(low ? 3f : 6f).row();
+
+        DraftStore.RecoverySnapshot recovery = owner.pendingRecoveryBanner();
+        if(recovery != null){
+            root.table(Styles.black6, banner -> {
+                banner.margin(5f, 8f, 5f, 8f);
+                banner.image(Tex.whiteui).color(Pal.accent).width(4f).growY().padRight(6f);
+                String meta = (recovery.target.isEmpty() ? "" : recovery.target + " · ")
+                    + DraftStore.formatTimestamp(recovery.savedAtMillis) + " · " + recovery.lineCount + "L";
+                if(low){
+                    banner.add("[accent]" + tr("recovery-banner") + "[]  [lightgray]" + plain(meta) + "[]")
+                        .ellipsis(true).growX().minWidth(0f).left().padRight(6f);
+                }else{
+                    banner.add("[accent]" + tr("recovery-banner") + "[]  [lightgray]" + plain(meta) + "[]")
+                        .wrap().growX().minWidth(0f).left().padRight(6f);
+                }
+                banner.button(tr("recover-now"), Styles.logict, () -> owner.applyRecoveryBanner(recovery))
+                    .height(34f).padRight(4f);
+                banner.button(Icon.copy, Styles.cleari, () -> {
+                    Core.app.setClipboardText(cleanCodeForClipboard(recovery.code));
+                    s.status = tr("copied");
+                }).size(34f).tooltip("@copy").padRight(2f);
+                banner.button(Icon.cancel, Styles.cleari, owner::dismissRecoveryBanner)
+                    .size(34f).tooltip("@close");
+            }).growX().padBottom(low ? 3f : 6f).row();
+        }
 
         root.table(body -> {
             if(split){
@@ -618,8 +646,9 @@ final class Workbench extends BaseDialog{
     private void review(Table t, Session s, int page, boolean low, boolean narrow){
         if(page == 1){
             TextArea code = area(s.code);
+            code.setMaxLength(131072);
             code.setMessageText(tr("code-hint"));
-            code.changed(() -> { s.code = code.getText(); s.diagnostic = ""; });
+            code.changed(() -> { s.code = code.getText(); s.diagnostic = ""; owner.markDraftDirty(); });
             code.setDisabled(s.running());
             t.add(code).padTop(6f).minSize(0f).grow().row();
         }else{
@@ -640,22 +669,42 @@ final class Workbench extends BaseDialog{
         }
         t.table(actions -> {
             float size = low || narrow ? 36f : 44f;
-
-            actions.button(Icon.copy, Styles.cleari, () -> {
-                Core.app.setClipboardText(clipboardPayload(page, s.code, s.diagnostic));
-                s.status = tr("copied");
-            }).size(size).tooltip("@copy");
-            actions.button(Icon.save, Styles.cleari, owner::openDraftManager)
-                .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.save-drafts");
-            actions.button(Icon.refresh, Styles.cleari, owner::restore)
-                .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.reload");
-            actions.button(Icon.undo, Styles.cleari, owner::undo)
-                .disabled(b -> s.running() || s.undo == null || !owner.writable()).size(size).tooltip("@mlogcopilot.undo");
-            actions.button(Icon.book, Styles.cleari, () -> { owner.check(); select(3); })
-                .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.diagnostics");
-            actions.button(tr("apply"), Icon.ok, Styles.logict, owner::apply).name("mlogcopilot-apply")
-                .height(size).minWidth(0f).growX()
-                .disabled(b -> s.running() || s.code.equals(s.base) || !owner.writable()).tooltip("@mlogcopilot.apply");
+            if(narrow){
+                actions.table(icons -> {
+                    icons.defaults().size(size).padRight(2f);
+                    icons.button(Icon.copy, Styles.cleari, () -> {
+                        Core.app.setClipboardText(clipboardPayload(page, s.code, s.diagnostic));
+                        s.status = tr("copied");
+                    }).tooltip("@copy");
+                    icons.button(Icon.save, Styles.cleari, owner::openDraftManager)
+                        .disabled(b -> s.running()).tooltip("@mlogcopilot.save-drafts");
+                    icons.button(Icon.refresh, Styles.cleari, owner::restore)
+                        .disabled(b -> s.running()).tooltip("@mlogcopilot.reload");
+                    icons.button(Icon.undo, Styles.cleari, owner::undo)
+                        .disabled(b -> s.running() || s.undo == null || !owner.writable()).tooltip("@mlogcopilot.undo");
+                    icons.button(Icon.book, Styles.cleari, () -> { owner.check(); select(3); })
+                        .disabled(b -> s.running()).tooltip("@mlogcopilot.diagnostics");
+                }).left().row();
+                actions.button(tr("apply"), Icon.ok, Styles.logict, owner::apply).name("mlogcopilot-apply")
+                    .height(38f).minWidth(0f).growX().padTop(4f)
+                    .disabled(b -> s.running() || s.code.equals(s.base) || !owner.writable()).tooltip("@mlogcopilot.apply");
+            }else{
+                actions.button(Icon.copy, Styles.cleari, () -> {
+                    Core.app.setClipboardText(clipboardPayload(page, s.code, s.diagnostic));
+                    s.status = tr("copied");
+                }).size(size).tooltip("@copy");
+                actions.button(Icon.save, Styles.cleari, owner::openDraftManager)
+                    .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.save-drafts");
+                actions.button(Icon.refresh, Styles.cleari, owner::restore)
+                    .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.reload");
+                actions.button(Icon.undo, Styles.cleari, owner::undo)
+                    .disabled(b -> s.running() || s.undo == null || !owner.writable()).size(size).tooltip("@mlogcopilot.undo");
+                actions.button(Icon.book, Styles.cleari, () -> { owner.check(); select(3); })
+                    .disabled(b -> s.running()).size(size).tooltip("@mlogcopilot.diagnostics");
+                actions.button(tr("apply"), Icon.ok, Styles.logict, owner::apply).name("mlogcopilot-apply")
+                    .height(size).minWidth(0f).growX()
+                    .disabled(b -> s.running() || s.code.equals(s.base) || !owner.writable()).tooltip("@mlogcopilot.apply");
+            }
         }).growX().padTop(6f);
     }
 

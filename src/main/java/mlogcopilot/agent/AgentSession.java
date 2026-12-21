@@ -38,6 +38,7 @@ public final class AgentSession{
     private int lastCachedTokens;
     private int contextWindow;
     private int runGeneration;
+    private volatile String liveDraft = "";
 
     public static String newSessionId(){
         return "ses_" + UUID.randomUUID().toString().replace("-", "");
@@ -80,6 +81,7 @@ public final class AgentSession{
     }
 
     public synchronized int beginRun(){
+        liveDraft = "";
         return ++runGeneration;
     }
 
@@ -101,7 +103,16 @@ public final class AgentSession{
         return true;
     }
 
+    public String liveDraft(){
+        return liveDraft;
+    }
+
+    public void setLiveDraft(String code){
+        if(code != null && !code.trim().isEmpty()) this.liveDraft = code;
+    }
+
     public synchronized void addCheckpoint(String label, String code){
+        setLiveDraft(code);
         if(code == null || code.trim().isEmpty()) return;
         if(!checkpoints.isEmpty() && checkpoints.get(checkpoints.size() - 1).code.equals(code)) return;
         checkpoints.add(new Checkpoint(label, code, System.currentTimeMillis()));
@@ -125,6 +136,7 @@ public final class AgentSession{
         lastCachedTokens = 0;
         contextWindow = 0;
         checkpoints.clear();
+        liveDraft = "";
         runGeneration++;
     }
 }

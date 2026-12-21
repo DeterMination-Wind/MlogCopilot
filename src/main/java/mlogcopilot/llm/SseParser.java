@@ -1,6 +1,9 @@
 package mlogcopilot.llm;
 
 public final class SseParser{
+    private static final int MAX_LINE_LENGTH = 1024 * 1024;
+    private static final int MAX_DATA_LENGTH = 2 * 1024 * 1024;
+
     public interface Listener{
         void onEvent(String eventName, String data);
     }
@@ -30,6 +33,9 @@ public final class SseParser{
                 consumeLine(lineBuffer.toString());
                 lineBuffer.setLength(0);
             }else{
+                if(lineBuffer.length() >= MAX_LINE_LENGTH){
+                    throw new IllegalStateException("SSE line exceeds " + MAX_LINE_LENGTH + " chars");
+                }
                 lineBuffer.append(c);
             }
         }
@@ -56,6 +62,9 @@ public final class SseParser{
         if("event".equals(field)){
             eventName = value;
         }else if("data".equals(field)){
+            if(dataBuffer.length() + value.length() + 1 > MAX_DATA_LENGTH){
+                throw new IllegalStateException("SSE event data exceeds " + MAX_DATA_LENGTH + " chars");
+            }
             if(hasData) dataBuffer.append('\n');
             hasData = true;
             dataBuffer.append(value);

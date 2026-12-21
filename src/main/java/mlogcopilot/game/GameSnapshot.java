@@ -107,7 +107,12 @@ public final class GameSnapshot{
             content.addAll(names(Vars.content.items()));
             content.addAll(names(Vars.content.liquids()));
         }
-        Collections.sort(processors, Comparator.comparingInt((ProcessorSnapshot p) -> p.y).thenComparingInt(p -> p.x));
+        Collections.sort(processors, new Comparator<ProcessorSnapshot>(){
+            @Override public int compare(ProcessorSnapshot a, ProcessorSnapshot b){
+                if(a.y != b.y) return a.y < b.y ? -1 : 1;
+                return a.x < b.x ? -1 : (a.x > b.x ? 1 : 0);
+            }
+        });
         return new GameSnapshot(width, height, rules != null && rules.editor, Vars.net != null && Vars.net.active(), rules != null && rules.allowEditWorldProcessors, rules != null && rules.allowLogicData, tiles, buildings, processors, units, focused, content);
     }
 

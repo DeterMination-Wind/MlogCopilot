@@ -20,19 +20,24 @@ public final class OpenAIJson{
                     json.append(',');
                     message(json, "assistant", turn.text);
                 }
-                for(LlmEvent call : turn.calls){
-                    for(String item : call.responseContext) json.append(',').append(item);
-                    json.append(",{\"type\":\"function_call\"");
-                    field(json, "call_id", call.id);
-                    field(json, "name", call.name);
-                    field(json, "arguments", call.arguments);
-                    json.append('}');
-                }
-                for(int i = 0; i < turn.calls.size(); i++){
-                    json.append(",{\"type\":\"function_call_output\"");
-                    field(json, "call_id", turn.calls.get(i).id);
-                    field(json, "output", turn.outputs.get(i));
-                    json.append('}');
+                if(!turn.calls.isEmpty()){
+                    for(LlmEvent call : turn.calls){
+                        for(String item : call.responseContext) json.append(',').append(item);
+                        json.append(",{\"type\":\"function_call\"");
+                        field(json, "call_id", call.id);
+                        field(json, "name", call.name);
+                        field(json, "arguments", call.arguments);
+                        json.append('}');
+                    }
+                    for(int i = 0; i < turn.calls.size(); i++){
+                        json.append(",{\"type\":\"function_call_output\"");
+                        field(json, "call_id", turn.calls.get(i).id);
+                        field(json, "output", turn.outputs.get(i));
+                        json.append('}');
+                    }
+                }else if(!turn.outputs.isEmpty() && !turn.outputs.get(0).isEmpty()){
+                    json.append(',');
+                    message(json, "user", turn.outputs.get(0));
                 }
             }
             finishHistory(json, request);
@@ -130,12 +135,13 @@ public final class OpenAIJson{
             out.append(responses ? ",\"reasoning\":{\"effort\":" : ",\"reasoning_effort\":");
             quote(out, request.reasoningEffort);
             if(responses) out.append('}');
-        }else if(capabilities.thinkingToggle){
+        }else if(!responses && capabilities.thinkingToggle){
             out.append(",\"thinking\":{\"type\":\"")
                 .append(request.thinkingEnabled ? "enabled" : "disabled")
                 .append("\"}");
         }
-        if(capabilities.temperature && request.temperature != null && Double.isFinite(request.temperature)){
+        if(capabilities.temperature && request.temperature != null
+            && !Double.isNaN(request.temperature.doubleValue()) && !Double.isInfinite(request.temperature.doubleValue())){
             out.append(",\"temperature\":").append(request.temperature);
         }
         if(capabilities.tools && !request.tools.isEmpty()){
@@ -156,8 +162,6 @@ public final class OpenAIJson{
                 }
             }
             out.append(']');
-        }else if(!responses && !request.tools.isEmpty()){
-            out.append(",\"response_format\":{\"type\":\"json_object\"}");
         }
         return out.append('}').toString();
     }

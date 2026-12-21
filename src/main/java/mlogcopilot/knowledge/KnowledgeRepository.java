@@ -327,6 +327,14 @@ public final class KnowledgeRepository{
                 for(File file : files){
                     if(loadedCount >= MAX_LOCAL_FILES) break;
                     if(!file.isFile() || !isSupportedCustomFile(file.getName())) continue;
+                    try{
+                        String rootPath = dir.getCanonicalPath();
+                        String filePath = file.getCanonicalPath();
+                        String prefix = rootPath.endsWith(File.separator) ? rootPath : (rootPath + File.separator);
+                        if(!filePath.startsWith(prefix)) continue;
+                    }catch(IOException ignored){
+                        continue;
+                    }
                     String text = readFileCapped(file, MAX_LOCAL_FILE_BYTES);
                     if(text == null || text.trim().isEmpty()) continue;
                     String baseId = slugify(stripExtension(file.getName()));

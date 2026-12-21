@@ -20,23 +20,25 @@ public final class MlogLexer{
         public final String source;
         public final List<String> tokens;
         public final String label;
+        public final boolean labelLine;
         public final int instructionIndex;
 
-        private Line(int line, int column, String source, List<String> tokens, String label, int instructionIndex){
+        private Line(int line, int column, String source, List<String> tokens, String label, boolean labelLine, int instructionIndex){
             this.line = line;
             this.column = column;
             this.source = source;
             this.tokens = Collections.unmodifiableList(tokens);
             this.label = label;
+            this.labelLine = labelLine;
             this.instructionIndex = instructionIndex;
         }
 
         public boolean isLabel(){
-            return label.length() > 0;
+            return labelLine;
         }
 
         public boolean isInstruction(){
-            return !tokens.isEmpty() && !isLabel();
+            return !tokens.isEmpty() && !labelLine;
         }
     }
 
@@ -69,8 +71,9 @@ public final class MlogLexer{
                 if(ch == '#' || ch == ';'){
                     if(!words.isEmpty()){
                         String first = words.get(0);
-                        String label = words.size() == 1 && first.endsWith(":") ? first.substring(0, first.length() - 1) : "";
-                        Line line = new Line(row + 1, start + 1, text.substring(start, i), words, label, instruction);
+                        boolean isLabel = words.size() == 1 && first.endsWith(":");
+                        String label = isLabel ? first.substring(0, first.length() - 1) : "";
+                        Line line = new Line(row + 1, start + 1, text.substring(start, i), words, label, isLabel, instruction);
                         lines.add(line);
                         if(line.isLabel()){
                             if(!labels.containsKey(label)) labels.put(label, instruction);
