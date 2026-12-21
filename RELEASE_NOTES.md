@@ -4,37 +4,38 @@
 
 ## 中文
 
-### 修复与体验优化（v0.3.1）
+### 关键崩溃修复与持久化增强（v0.3.2）
 
-- **单次请求改为「空闲超时（Idle Timeout）」**：
-  - 修复原请求超时按整段请求墙钟时间硬算、导致持续思考/流式输出的推理模型满 120s 被中途截断的问题；现在每次收到流式数据都会刷新看门狗，只有真正无响应卡死超过设定秒数才会超时
-- **报错/取消后支持直接追加消息并保留中间进度**：
-  - 拆分「AI 请求失败」与本地校验/UI 提示，查看诊断页不再把主按钮变为「重试」
-  - 请求报错后主按钮始终保持 **运行/发送**，可直接输入新消息继续追问，旁边提供独立 **重试** 按钮重跑失败提示词
-  - 中途报错或取消时自动保留已完成的安全工具轮次与 `DraftBuffer` 草稿修改，追问无需从零开始
-- **思考过程卡片支持平滑滚动与内存控制**：
-  - 思考内容上限锁定 8,000 字符滚动尾窗（单会话 ≤ 16 KB），流式输出采用 420 字符分块 `Label` + 180ms 节流增量渲染与视口裁剪，消除卡顿与每帧 GC 抖动
-  - 支持边界感知嵌套滚动（滚到顶/底后自然交还外层滚动）、点标题栏折叠不误触、向上回看历史时智能暂停自动滚底
-- **OpenCode Go 预设与设置/会话交互修复**：
-  - OpenCode Go 默认模型修正为 `deepseek-v4.1-flash`，`/models` 探测同步携带 OpenCode 请求头
-  - 「测试模型」失败时显示安全的三位 HTTP 状态码，并对 DNS/TLS/连接拒绝与短探测快速失败；超时滑块补充 `s` 单位
-  - `Steer` 输入框支持回车发送、失败不误清空、修复循环与末轮同样生效；`Ctrl+Enter` 不再在草稿编辑区误触发
-  - 删除会话新增二次确认并同步刷新目标代码；重置会话补全清理全部残留状态；修复处理器被摧毁时污染草稿箱会话桶及中文自定义知识库文件名被截断成 `md.md` 的问题
+- **修复点击「应用 / 诊断」必现的 15 秒主线程自死锁（Windows 崩溃 / Android ANR）**：
+  - 修复 `CopilotDialog.check()` 在主线程调用 `MlogValidator.validateInGame()` 导致 `Core.app.post` + `FutureTask.get(15s)` 自死锁的严重问题；主线程改为直接同步校验，并在 `MlogValidator` 中增加主线程检测保护
+  - 复用校验阶段已编译的 LogicSugar 结果，避免应用时在主线程重复触发两次 `SugarCompiler.compile()`
+- **新增草稿保存、崩溃自动恢复与配置即时落盘**：
+  - 所有设置保存与切后台（`ApplicationListener.pause()`）立即调用 `Core.settings.forceSave()`，修复 Android 崩溃后 API Key、勾选状态与 Agent 偏好回滚为默认值的问题
+  - 新增 Android API 14 安全的原子存储 `DraftStore`（`mlogcopilot/saved/` 与 `mlogcopilot/recovery/`）：任务完成/报错/取消、切后台或切图断线前自动保存恢复快照
+  - 工具栏新增 **保存 / 历史草稿** 入口（处理器不可写或校验失败时同样可用），支持本地保存 `.mlog` 草稿，并一键载入/复制自动崩溃恢复快照、当前会话检查点与已保存草稿
+- **修复 AskUser 浮窗输入框无法点击与选项截断**：
+  - 改用 `topmostVisibleDialog()` 逆序查找顶层可见弹窗，修复点击输入框或滚动选项时 `Core.scene.getDialog()` 返回 `null` 导致浮窗被移出并强制丢失焦点的问题（同步修复工作台 `Ctrl+Enter` 快捷键）
+  - 选项按钮固定宽度并启用左对齐自动换行 + `pack()`，输入法弹出时禁止重建浮窗，自定义答案输入框支持回车直接提交
+- **大脚本变更页防卡顿、复制清理与 Android API 14 兼容加固**：
+  - 变更页与诊断页改为分块 `Label` 渲染（每块 32/24 行，超出 600 行折叠提示），`DiffUtil` 内存上限降至 1 MB 并复用缓存 Diff
+  - 复制代码自动去除空行，系统提示词强化禁止空行与数字行号 `jump`
+  - 修复 `Hashing`（`StandardCharsets`）与 `AskUserBridge`（`try(Socket)`）在低版本 Android API 14–18 下的兼容性，补齐会话代际防串扰、防双击确认、联机 `ApplyStatus.UNKNOWN` 保护与处理器失效判空
 
 ## English
 
-### Fixes & UX Improvements (v0.3.1)
+### Critical Crash Fixes & Persistence Improvements (v0.3.2)
 
-- **Per-Request Idle Timeout Semantics**:
-  - Replaced hard wall-clock deadlines on streaming calls with an idle watchdog in both `SseHttpClient` and `AgentRunner`, so actively streaming reasoning models are never cut off mid-response while stalled connections still time out cleanly
-- **Post-Error Follow-Up & Partial Progress Preservation**:
-  - Separated AI request failures from local validation/UI diagnostics so checking Diagnostics never hijacks the Run button
-  - After a failed request, the primary **Run** button remains available for sending a new follow-up message alongside a dedicated **Retry** button for the failed prompt
-  - Mid-run failures and cancellations now commit completed balanced tool turns and preserve `DraftBuffer` edits for seamless follow-up turns
-- **Smooth, Memory-Bounded Scrollable Thinking Card**:
-  - Capped retained thinking text to a rolling 8,000-character tail (~16 KB/session) rendered via 420-char chunked `Label`s with 180ms throttling and viewport culling to prevent GC churn and scroll stutter
-  - Added edge-aware nested scrolling, header-only collapse toggle, and smart auto-scroll that pauses when scrolling up to read earlier reasoning
-- **OpenCode Go, Settings & Session Flow Fixes**:
-  - Updated OpenCode Go default model to `deepseek-v4.1-flash` and attached OpenCode headers to `/models` limit probes
-  - Added safe HTTP status codes to Test Model feedback, fast-failed deterministic DNS/TLS/connect errors, and added `s` unit to the timeout slider
-  - Added `Enter` submission and empty-input guard on the Steer bar, honored steering during repair and final rounds, scoped `Ctrl+Enter` away from the Draft editor, added delete-session confirmation, fixed stale state on session reset/switch and destroyed processors, and fixed non-ASCII custom knowledge filenames
+- **Fixed Guaranteed 15s Main-Thread Self-Deadlock on Apply & Diagnostics (Windows Crash / Android ANR)**:
+  - Fixed `CopilotDialog.check()` calling worker-only `MlogValidator.validateInGame()` on the Arc/GL main thread (`Core.app.post` + `FutureTask.get(15s)`), which caused Android ANRs after 5s and Windows `Timeout` crashes after 15s
+  - Cached compiled LogicSugar output from validation so Apply no longer runs `SugarCompiler.compile()` twice synchronously
+- **Added Draft Saving, Automatic Crash Recovery & Immediate Settings Flush**:
+  - Added immediate `Core.settings.forceSave()` on settings save and app `pause()` so API keys, remember-key toggles, and agent preferences survive unexpected Android kills
+  - Added Android API 14-safe atomic `DraftStore` (`mlogcopilot/saved/` and `mlogcopilot/recovery/`) with automatic recovery snapshots on run finish/error/cancel, app pause, and world reset
+  - Added a **Save / Saved Drafts** toolbar action (always enabled when idle, even when the processor is unwritable or validation fails) to save local `.mlog` drafts and load/copy crash recovery snapshots, session checkpoints, and saved drafts
+- **Fixed AskUser Input Focus Loss & Option Wrapping**:
+  - Replaced `Core.scene.getDialog()` with `topmostVisibleDialog()` z-order lookup so tapping the custom answer `TextField` or scrolling options no longer reparents the HUD and strips focus (also fixed `Ctrl+Enter` in `Workbench`)
+  - Wrapped option buttons cleanly with fixed content width + left alignment + `pack()`, guarded HUD rebuilds during active text input/IME, and added `Enter` submission
+- **Chunked Diff Rendering, Clean Clipboard Copy & Android API 14 Hardening**:
+  - Rendered Diff and Diagnostics in chunked `Label` blocks (32/24 lines per chunk, 600-line cap), lowered `DiffUtil` DP cap to ~1 MB, and reused cached diffs on Apply
+  - Stripped blank lines on code copy and reinforced prompt rules against blank lines and numeric `jump` targets
+  - Replaced API 19 `StandardCharsets.UTF_8` in `Hashing` and `try(Socket)` in `AskUserBridge` for strict Android API 14 compatibility; added run-generation commit guards, confirm double-tap guards, multiplayer pending-apply protection, and invalid-processor guards
