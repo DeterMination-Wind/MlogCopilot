@@ -153,6 +153,8 @@ public final class ModelLimits{
         if(ctx <= 0 && topProvider != null && topProvider.isObject()){
             ctx = firstPositiveInt(topProvider, "context_length", "context_window");
         }
+        // Some OpenAI-compatible relays report context_length in max_tokens; ignore bogus values >= context_length.
+        if(ctx >= 128_000 && maxOut >= ctx) maxOut = 0;
         if(maxOut > MAX_MANUAL_OUTPUT_TOKENS) maxOut = MAX_MANUAL_OUTPUT_TOKENS;
         return new ProbeResult(maxOut, ctx, (maxOut > 0 || ctx > 0) ? "api" : "none");
     }

@@ -174,7 +174,7 @@ public final class AgentRunner{
             LlmRequest.Builder baseBuilder = LlmRequest.builder()
                 .endpoint(request.endpoint).apiKey(request.apiKey).model(request.model)
                 .systemPrompt(instructions(request)).userPrompt(baseUserPrompt)
-                .maxOutputTokens(effectiveMaxOutput).temperature(request.temperature)
+                .maxOutputTokens(request.maxOutputTokens > 0 ? request.maxOutputTokens : 0).temperature(request.temperature)
                 .thinkingEnabled(request.thinkingEnabled).reasoningEffort(request.reasoningEffort)
                 .timeoutMillis(request.limits.requestTimeoutMillis).streaming(request.streaming)
                 .cancelled(cancelled);
@@ -427,6 +427,15 @@ public final class AgentRunner{
             try{
                 return stream(buildStepRequest(base, allowTools, explicitFollowUp), batch);
             }catch(Exception error){
+                if(base.maxOutputTokens > 0 && isInvalidMaxTokensError(error)){
+                    // Provider rejected explicit max_tokens / max_completion_tokens / max_output_tokens:
+                    // clamp to reported valid upper bound (or omit max_tokens if unparseable) and retry once.
+                    int clamped = parseValidMaxTokensUpperBound(error.getMessage());
+                    if(clamped >= base.maxOutputTokens) clamped = 0;
+                    batch.clear();
+                    LlmRequest adjusted = base.toBuilder().maxOutputTokens(clamped).build();
+                    return stream(buildStepRequest(adjusted, allowTools, explicitFollowUp), batch);
+                }
                 if(base.thinkingEnabled && isReasoningPassbackError(error)){
                     // If a compacted or cross-provider history triggers strict reasoning pass-back 400,
                     // degrade cleanly to non-thinking mode for this step so the session never dead-ends.
@@ -569,6 +578,26 @@ public final class AgentRunner{
             }catch(RuntimeException error){
                 return ToolResult.error("Invalid tool call: " + TextUtil.limit(error.getMessage(), 400));
             }
+        }
+
+        private static boolean isInvalidMaxTokensError(Throwable error){
+            if(error == null || error.getMessage() == null) return false;
+            String m = error.getMessage().toLowerCase(Locale.ROOT);
+            boolean mentionsField = m.contains("max_tokens") || m.contains("max_completion_tokens") || m.contains("max_output_tokens");
+            return mentionsField && (m.contains("invalid") || m.contains("valid range") || m.contains("must be") || m.contains("exceeds") || m.contains("at most") || m.contains("less than"));
+        }
+
+        private static int parseValidMaxTokensUpperBound(String message){
+            if(message == null) return 0;
+            java.util.regex.Matcher range = java.util.regex.Pattern.compile("\\[\\s*\\d+\\s*,\\s*(\\d+)\\s*\\]").matcher(message);
+            if(range.find()){
+                try{
+                    int v = Integer.parseInt(range.group(1));
+                    return v >= 256 ? v : 0;
+                }catch(NumberFormatException ignored){
+                }
+            }
+            return 0;
         }
 
         private static boolean isReasoningPassbackError(Throwable error){

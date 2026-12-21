@@ -254,4 +254,80 @@ class ProviderDialectTest{
             runner.shutdown();
         }
     }
+
+    @Test
+    void autoMaxOutputModeOmitsMaxTokensOnWireAndInvalidMaxTokensAutoRecovers() throws Exception{
+        AtomicInteger attempts = new AtomicInteger();
+        LlmProvider autoMock = new LlmProvider(){
+            @Override
+            public ProviderCapabilities capabilities(){
+                return ProviderCapabilities.deepseek();
+            }
+
+            @Override
+            public void stream(LlmRequest request, LlmEventListener listener){
+                attempts.incrementAndGet();
+                assertEquals(0, request.maxOutputTokens, "Auto mode must omit max_tokens on wire");
+                listener.onEvent(LlmEvent.text("```mlog\nset a 1\nend\n```"));
+                listener.onEvent(LlmEvent.done());
+            }
+        };
+        AgentRunner runner = new AgentRunner();
+        try{
+            java.util.concurrent.BlockingQueue<AgentResult> results = new java.util.concurrent.LinkedBlockingQueue<>();
+            AgentRequest autoReq = AgentRequest.builder()
+                .task(AgentTask.GENERATE)
+                .prompt("set a to 1")
+                .provider(autoMock)
+                .endpoint("https://api.deepseek.com/chat/completions")
+                .model("deepseek-v4.1-flash")
+                .maxOutputTokens(0)
+                .limits(AgentLimits.defaults())
+                .snapshot(GameSnapshot.empty())
+                .build();
+            runner.start(autoReq, null, results::add);
+            AgentResult res = results.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(res);
+            assertTrue(res.success, res.error);
+            assertEquals(1, attempts.get());
+
+            // Manual oversized max_tokens hitting DeepSeek's [1, 393216] range must auto-clamp and retry
+            AtomicInteger clampAttempts = new AtomicInteger();
+            LlmProvider clampMock = new LlmProvider(){
+                @Override
+                public ProviderCapabilities capabilities(){
+                    return ProviderCapabilities.deepseek();
+                }
+
+                @Override
+                public void stream(LlmRequest request, LlmEventListener listener){
+                    int n = clampAttempts.incrementAndGet();
+                    if(n == 1){
+                        assertEquals(1_048_576, request.maxOutputTokens);
+                        throw new IllegalStateException("HTTP 400 · invalid_request_error · Invalid max_tokens value, the valid range of max_tokens is [1, 393216]");
+                    }
+                    assertEquals(393_216, request.maxOutputTokens);
+                    listener.onEvent(LlmEvent.text("```mlog\nset a 2\nend\n```"));
+                    listener.onEvent(LlmEvent.done());
+                }
+            };
+            AgentRequest manualReq = AgentRequest.builder()
+                .task(AgentTask.GENERATE)
+                .prompt("set a to 2")
+                .provider(clampMock)
+                .endpoint("https://api.deepseek.com/chat/completions")
+                .model("deepseek-v4.1-flash")
+                .maxOutputTokens(1_048_576)
+                .limits(AgentLimits.defaults())
+                .snapshot(GameSnapshot.empty())
+                .build();
+            runner.start(manualReq, null, results::add);
+            AgentResult res2 = results.poll(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(res2);
+            assertTrue(res2.success, res2.error);
+            assertEquals(2, clampAttempts.get());
+        }finally{
+            runner.shutdown();
+        }
+    }
 }

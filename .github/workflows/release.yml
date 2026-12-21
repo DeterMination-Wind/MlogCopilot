@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Target GitHub Release tag (e.g. v0.1.1)'
+        description: 'Target GitHub Release tag (e.g. v0.3.5)'
         required: true
-        default: 'v0.3.1'
+        default: 'v0.3.5'
         type: string
   push:
     tags:
@@ -95,14 +95,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.tag.outputs.name }}"
+          ASSET="build/libs/MlogCopilot-${TAG}.jar"
+          cp build/libs/MlogCopilot.jar "$ASSET"
           if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/libs/MlogCopilot.jar -R "${{ github.repository }}" --clobber
+            gh release upload "$TAG" "$ASSET" -R "${{ github.repository }}" --clobber
           elif [ -s RELEASE_NOTES.md ]; then
-            gh release create "$TAG" build/libs/MlogCopilot.jar -R "${{ github.repository }}" \
+            gh release create "$TAG" "$ASSET" -R "${{ github.repository }}" \
               --title "MlogCopilot $TAG" \
               --notes-file RELEASE_NOTES.md
           else
-            gh release create "$TAG" build/libs/MlogCopilot.jar -R "${{ github.repository }}" \
+            gh release create "$TAG" "$ASSET" -R "${{ github.repository }}" \
               --title "MlogCopilot $TAG" \
               --generate-notes
           fi
