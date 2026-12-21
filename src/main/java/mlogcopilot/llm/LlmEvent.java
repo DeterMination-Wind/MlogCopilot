@@ -28,22 +28,27 @@ public final class LlmEvent{
 
     // Opaque continuation data, scoped to the provider and kept out of activity logs.
     final String chatContext;
+    final String reasoningDetailsJson;
+    final String toolExtraJson;
     final List<String> responseContext;
 
     private LlmEvent(Type type, String text, String id, String name, String arguments){
-        this(type, text, id, name, arguments, "", Collections.<String>emptyList(), 0, 0, 0, 0);
+        this(type, text, id, name, arguments, "", "", "", Collections.<String>emptyList(), 0, 0, 0, 0);
     }
 
     private LlmEvent(Type type, String text, String id, String name, String arguments,
-                     String chatContext, List<String> responseContext,
+                     String chatContext, String reasoningDetailsJson, String toolExtraJson, List<String> responseContext,
                      int promptTokens, int completionTokens, int cachedTokens, int totalTokens){
         this.type = type;
         this.text = text == null ? "" : text;
         this.id = id == null ? "" : id;
         this.name = name == null ? "" : name;
         this.arguments = arguments == null ? "" : arguments;
-        this.chatContext = chatContext;
-        this.responseContext = responseContext.isEmpty() ? Collections.<String>emptyList()
+        this.chatContext = chatContext == null ? "" : chatContext;
+        this.reasoningDetailsJson = reasoningDetailsJson == null ? "" : reasoningDetailsJson;
+        this.toolExtraJson = toolExtraJson == null ? "" : toolExtraJson;
+        this.responseContext = (responseContext == null || responseContext.isEmpty())
+            ? Collections.<String>emptyList()
             : Collections.unmodifiableList(new ArrayList<>(responseContext));
         this.promptTokens = Math.max(0, promptTokens);
         this.completionTokens = Math.max(0, completionTokens);
@@ -53,9 +58,25 @@ public final class LlmEvent{
 
     /** Counts private continuation fields without exposing them to the UI. */
     public int continuationLength(){
-        int count = chatContext.length();
+        int count = chatContext.length() + reasoningDetailsJson.length() + toolExtraJson.length();
         for(String item : responseContext) count += item.length();
         return count;
+    }
+
+    public String reasoningContent(){
+        return chatContext;
+    }
+
+    public String reasoningDetailsJson(){
+        return reasoningDetailsJson;
+    }
+
+    public String toolExtraJson(){
+        return toolExtraJson;
+    }
+
+    public List<String> responseReasoningItems(){
+        return responseContext;
     }
 
     public static LlmEvent text(String value){
@@ -71,7 +92,14 @@ public final class LlmEvent{
     }
 
     static LlmEvent toolCall(String id, String name, String arguments, String chatContext, List<String> responseContext){
-        return new LlmEvent(Type.TOOL_CALL, "", id, name, arguments, chatContext, responseContext, 0, 0, 0, 0);
+        return toolCall(id, name, arguments, chatContext, "", "", responseContext);
+    }
+
+    static LlmEvent toolCall(String id, String name, String arguments,
+                             String chatContext, String reasoningDetailsJson, String toolExtraJson,
+                             List<String> responseContext){
+        return new LlmEvent(Type.TOOL_CALL, "", id, name, arguments,
+            chatContext, reasoningDetailsJson, toolExtraJson, responseContext, 0, 0, 0, 0);
     }
 
     public static LlmEvent toolResult(String id, String result){
@@ -83,12 +111,17 @@ public final class LlmEvent{
     }
 
     public static LlmEvent usage(int promptTokens, int completionTokens, int cachedTokens, int totalTokens){
-        return new LlmEvent(Type.USAGE, "", "", "", "", "", Collections.<String>emptyList(),
+        return new LlmEvent(Type.USAGE, "", "", "", "", "", "", "", Collections.<String>emptyList(),
             promptTokens, completionTokens, cachedTokens, totalTokens);
     }
 
     public static LlmEvent done(){
         return new LlmEvent(Type.DONE, "", "", "", "");
+    }
+
+    static LlmEvent done(String chatContext, String reasoningDetailsJson, List<String> responseContext){
+        return new LlmEvent(Type.DONE, "", "", "", "",
+            chatContext, reasoningDetailsJson, "", responseContext, 0, 0, 0, 0);
     }
 
     public static LlmEvent error(String value){

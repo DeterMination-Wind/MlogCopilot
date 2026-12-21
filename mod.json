@@ -4,7 +4,7 @@
   "author": "DeterMination-Wind",
   "main": "mlogcopilot.MlogCopilotMod",
   "description": "An in-game Mlog workbench with live agent progress, AskUser, MlogCli validation and confirmed edits.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "minGameVersion": 159,
   "java": true,
   "hidden": false,

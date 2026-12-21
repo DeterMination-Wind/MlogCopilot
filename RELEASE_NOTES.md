@@ -4,6 +4,18 @@
 
 ## 中文
 
+### DeepSeek 与主流推理 API 厂商协议兼容热修复（v0.3.4）
+
+- **修复 DeepSeek 思考模式 `HTTP 400: reasoning_text / reasoning_content must be passed back`**：
+  - Chat Completions 统一捕获 `reasoning_content`、`reasoning` 与 `reasoning_text` 流式/非流式别名；Responses API 完整捕获 `response.reasoning_text.delta` / `.done` 并在缺失 `output_item.done` 时自动合成标准 `reasoning` 条目
+  - 将思考链透传升级为全轮次（覆盖工具调用轮、纯文本多轮、引导/修复轮与跨协议切换），DeepSeek/Kimi/GLM 工具轮空思考自动补发 `reasoning_content: ""`，Responses API 关闭思考自动发送 `reasoning: {"effort":"none"}`
+  - 若因上下文压缩等原因仍触发思考链回传 400 错误，`AgentRunner` 自动降级为非思考模式重试一次，防止会话永久卡死
+- **同步支持主流 OpenAI 兼容推理 API 厂商特殊协议**：
+  - **Google Gemini / Vertex AI**：完整捕获并原样回传 `tool_calls[].extra_content`（含 `google.thought_signature` / `vertex.thought_signature`）
+  - **OpenRouter & MiniMax M2/M2.5**：按序聚合流式 `reasoning_details` 数组（含加密块与签名）并无改序原样回传；MiniMax 思考模式自动附带 `reasoning_split: true`
+  - **OpenAI o1/o3/o4/GPT-5 & Moonshot Kimi K2.5/K3**：OpenAI 推理系列自动改用 `max_completion_tokens` 并省略非法 `temperature`；Kimi K2.5/K3 与 `deepseek-reasoner` 自动省略自定义 `temperature`
+  - **智谱 GLM / Z.AI & 阿里云百炼 Qwen**：智谱端点思考模式自动附带 `clear_thinking: false`；阿里云百炼自动映射 `enable_thinking`
+
 ### Android 启动崩溃热修复、自动缓存恢复与全面稳定性加固（v0.3.3）
 
 - **修复 Android 端 `AbstractMethodError` 启动崩溃与 `minSdk 14` 全量兼容**：
@@ -36,6 +48,18 @@
   - 修复 `Hashing`（`StandardCharsets`）与 `AskUserBridge`（`try(Socket)`）在低版本 Android API 14–18 下的兼容性，补齐会话代际防串扰、防双击确认、联机 `ApplyStatus.UNKNOWN` 保护与处理器失效判空
 
 ## English
+
+### DeepSeek & Multi-Provider Reasoning API Compatibility Hotfix (v0.3.4)
+
+- **Fixed DeepSeek Thinking Mode `HTTP 400: reasoning_text / reasoning_content must be passed back`**:
+  - Captures all OpenAI-compatible reasoning aliases (`reasoning_content`, `reasoning`, `reasoning_text`) on Chat Completions and `response.reasoning_text.delta` / `.done` on Responses API (synthesizing valid `reasoning` items if `output_item.done` is omitted)
+  - Preserves turn-level reasoning metadata across **all** assistant turns (tool turns, text-only multi-turn replies, steering/repair turns, and cross-protocol switches), pads empty `reasoning_content: ""` on DeepSeek/Kimi/GLM tool turns when thinking is enabled, and sends `reasoning: {"effort":"none"}` when disabling thinking on DeepSeek Responses API
+  - Adds automatic single-retry non-thinking fallback in `AgentRunner` if a compacted or cross-provider history still triggers a strict reasoning pass-back HTTP 400
+- **Expanded Reasoning & Tool-Calling Dialect Support Across Major Providers**:
+  - **Google Gemini / Vertex AI (OpenAI-compatible)**: Captures and replays `tool_calls[].extra_content` (`thought_signature`) verbatim
+  - **OpenRouter & MiniMax M2/M2.5**: Aggregates streamed `reasoning_details` arrays in order and replays them verbatim; enables `reasoning_split: true` on MiniMax endpoints when thinking is enabled
+  - **OpenAI o1/o3/o4/GPT-5 & Moonshot Kimi K2.5/K3**: Uses `max_completion_tokens` for OpenAI o-series/GPT-5 on Chat Completions and omits unsupported custom `temperature` on OpenAI reasoning, Kimi K2.5/K3, and `deepseek-reasoner`
+  - **Zhipu GLM / Z.AI & Alibaba DashScope (Qwen)**: Emits `clear_thinking: false` on Zhipu/Z.AI endpoints when thinking is enabled, and maps `enable_thinking` on DashScope endpoints
 
 ### Android Startup Crash Hotfix & Auto-Cache Recovery (v0.3.3)
 

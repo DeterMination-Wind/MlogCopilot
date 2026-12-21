@@ -27,6 +27,7 @@ public final class OpenAIResponsesProvider implements LlmProvider{
         private final Map<String, Integer> indexes = new HashMap<>();
         private final Set<Integer> streamed = new HashSet<>();
         private final TreeMap<Integer, String> reasoning = new TreeMap<>();
+        private final TreeMap<Integer, StringBuilder> streamedReasoningText = new TreeMap<>();
         private int nextIndex;
 
         ResponsesStream(LlmEventListener listener){
@@ -39,6 +40,33 @@ public final class OpenAIResponsesProvider implements LlmProvider{
                 case "response.reasoning_summary_text.delta":
                     listener.onEvent(LlmEvent.reasoning(string(root, "delta")));
                     break;
+                case "response.reasoning_text.delta":
+                case "response.reasoning.delta": {
+                    String delta = string(root, "delta");
+                    if(!delta.isEmpty()){
+                        chatContext.append(delta);
+                        int rIdx = textIndex(root);
+                        StringBuilder buf = streamedReasoningText.get(rIdx);
+                        if(buf == null) streamedReasoningText.put(rIdx, buf = new StringBuilder());
+                        buf.append(delta);
+                        listener.onEvent(LlmEvent.reasoning(delta));
+                    }
+                    break;
+                }
+                case "response.reasoning_text.done": {
+                    String full = string(root, "text");
+                    if(!full.isEmpty()){
+                        int rIdx = textIndex(root);
+                        StringBuilder buf = streamedReasoningText.get(rIdx);
+                        if(buf == null || buf.length() == 0){
+                            chatContext.append(full);
+                            buf = new StringBuilder(full);
+                            streamedReasoningText.put(rIdx, buf);
+                            listener.onEvent(LlmEvent.reasoning(full));
+                        }
+                    }
+                    break;
+                }
                 case "response.output_text.delta":
                     streamed.add(textIndex(root));
                     text(string(root, "delta"));
@@ -132,15 +160,34 @@ public final class OpenAIResponsesProvider implements LlmProvider{
                     }
                     break;
                 case "reasoning":
-                    if(done) reasoning.put(index, json(item));
+                    if(done){
+                        reasoning.put(index, json(item));
+                        // Extract plain reasoning_text if not already streamed so cross-protocol fallback works.
+                        if(chatContext.length() == 0){
+                            JsonValue rContent = child(item, "content");
+                            if(rContent != null && rContent.isArray()){
+                                for(JsonValue part : rContent){
+                                    String t = string(part, "text");
+                                    if(!t.isEmpty()) chatContext.append(t);
+                                }
+                            }
+                        }
+                    }
                     break;
             }
         }
 
         @Override
         void finish(){
-            // Responses requires the reasoning items preceding each function_call on replay.
+            // Synthesize valid reasoning items if provider streamed reasoning_text deltas without output_item.done.
+            for(Map.Entry<Integer, StringBuilder> e : streamedReasoningText.entrySet()){
+                if(!reasoning.containsKey(e.getKey()) && e.getValue().length() > 0){
+                    reasoning.put(e.getKey(), OpenAIJson.synthesizeReasoningItem(e.getValue().toString()));
+                }
+            }
+            // Responses requires reasoning items preceding each function_call AND on text-only turns (DeepSeek V4).
             for(Map.Entry<Integer, String> item : reasoning.entrySet()){
+                turnResponseContext.add(item.getValue());
                 Map.Entry<Integer, PartialCall> next = calls.higherEntry(item.getKey());
                 if(next != null) next.getValue().context.add(item.getValue());
             }

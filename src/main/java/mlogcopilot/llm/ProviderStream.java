@@ -14,6 +14,8 @@ abstract class ProviderStream implements SseHttpClient.EventConsumer{
     final LlmEventListener listener;
     final TreeMap<Integer, PartialCall> calls = new TreeMap<>();
     final StringBuilder chatContext = new StringBuilder();
+    final List<String> turnResponseContext = new ArrayList<>();
+    String reasoningDetailsJson = "";
     boolean complete;
     boolean hasText;
 
@@ -104,12 +106,16 @@ abstract class ProviderStream implements SseHttpClient.EventConsumer{
                 throw new IllegalStateException("Missing tool name or invalid tool call ID");
             }
         }
-        String context = chatContext.toString();
+        String fullChatContext = chatContext.toString();
+        String fullReasoningDetails = reasoningDetailsJson == null ? "" : reasoningDetailsJson;
+        String context = fullChatContext;
+        String details = fullReasoningDetails;
         for(PartialCall call : calls.values()){
-            listener.onEvent(LlmEvent.toolCall(call.id, call.name, call.arguments.toString(), context, call.context));
+            listener.onEvent(LlmEvent.toolCall(call.id, call.name, call.arguments.toString(), context, details, call.extraJson, call.context));
             context = "";
+            details = "";
         }
-        listener.onEvent(LlmEvent.done());
+        listener.onEvent(LlmEvent.done(fullChatContext, fullReasoningDetails, turnResponseContext));
     }
 
     static String errorMessage(JsonValue root, String fallback){
@@ -121,7 +127,7 @@ abstract class ProviderStream implements SseHttpClient.EventConsumer{
     }
 
     static final class PartialCall{
-        String id = "", name = "";
+        String id = "", name = "", extraJson = "";
         final StringBuilder arguments = new StringBuilder();
         final List<String> context = new ArrayList<>();
 

@@ -129,6 +129,9 @@ public final class AgentRunner{
         float progress;
         int calls, questions;
         int lastReportedPromptTokens;
+        String lastTurnReasoning = "";
+        String lastTurnReasoningDetails = "";
+        List<String> lastTurnResponseReasoning = Collections.emptyList();
         String lastToolSignature = "";
         int consecutiveIdenticalCalls;
 
@@ -204,7 +207,7 @@ public final class AgentRunner{
                     // Check if a steering message arrived during streaming; if so, continue the loop.
                     String lateSteer = handle == null ? null : handle.pollSteering();
                     if(lateSteer != null && round <= request.limits.maxToolRounds){
-                        history.add(new LlmTurn(answer, Collections.<LlmEvent>emptyList(), Collections.<String>emptyList()));
+                        history.add(new LlmTurn(answer, Collections.<LlmEvent>emptyList(), Collections.<String>emptyList(), lastTurnReasoning, lastTurnReasoningDetails, lastTurnResponseReasoning));
                         phase(AgentPhase.STEER, TextUtil.limit(lateSteer, 140), progress);
                         pendingFollowUp = "USER STEERING UPDATE:\n" + lateSteer;
                         continue;
@@ -253,7 +256,7 @@ public final class AgentRunner{
                     emit(AgentEvent.toolCall(callId, call.name, result.success ? "ok" : "error", TextUtil.limit(output, 800), progress));
                 }
                 // Strictly append-only during normal growth to keep provider KV/prompt cache warm.
-                history.add(new LlmTurn(answer, batch, outputs));
+                history.add(new LlmTurn(answer, batch, outputs, lastTurnReasoning, lastTurnReasoningDetails, lastTurnResponseReasoning));
                 if(doomLoopBreak){
                     pendingFollowUp = "You repeated the exact same tool call 3 times. Do not call it again; synthesize what you have and finish now.";
                 }
@@ -300,7 +303,8 @@ public final class AgentRunner{
                 history.add(new LlmTurn(
                     "Repair attempt " + (repairs + 1) + " failed validation:\n" + TextUtil.limit(validation.diagnostics.toString(), 1800),
                     Collections.<LlmEvent>emptyList(),
-                    Collections.<String>emptyList()
+                    Collections.<String>emptyList(),
+                    lastTurnReasoning, lastTurnReasoningDetails, lastTurnResponseReasoning
                 ));
 
                 String repairPrompt = "Repair the candidate code below. You may call validation/reference/draft/simulation tools (up to "
@@ -352,7 +356,7 @@ public final class AgentRunner{
                     outputs.add(result.text);
                     emit(AgentEvent.toolCall(callId, call.name, result.success ? "ok" : "error", TextUtil.limit(result.text, 800), progress));
                 }
-                history.add(new LlmTurn(reply, batch, outputs));
+                history.add(new LlmTurn(reply, batch, outputs, lastTurnReasoning, lastTurnReasoningDetails, lastTurnResponseReasoning));
             }
             return reply;
         }
@@ -409,7 +413,8 @@ public final class AgentRunner{
                     bounded = bounded.substring(0, 11_980) + (fenced ? "\n...\n```" : "\n...");
                 }
                 nextHistory.add(new LlmTurn(bounded,
-                    Collections.<LlmEvent>emptyList(), Collections.<String>emptyList()));
+                    Collections.<LlmEvent>emptyList(), Collections.<String>emptyList(),
+                    lastTurnReasoning, lastTurnReasoningDetails, lastTurnResponseReasoning));
             }
             request.session.commitIfCurrent(sessionGeneration, initialUserPrompt, compactedSummary, nextHistory);
         }
@@ -422,6 +427,13 @@ public final class AgentRunner{
             try{
                 return stream(buildStepRequest(base, allowTools, explicitFollowUp), batch);
             }catch(Exception error){
+                if(base.thinkingEnabled && isReasoningPassbackError(error)){
+                    // If a compacted or cross-provider history triggers strict reasoning pass-back 400,
+                    // degrade cleanly to non-thinking mode for this step so the session never dead-ends.
+                    batch.clear();
+                    LlmRequest nonThinking = base.toBuilder().thinkingEnabled(false).build();
+                    return stream(buildStepRequest(nonThinking, allowTools, explicitFollowUp), batch);
+                }
                 if(!ContextCompactor.isContextOverflowError(error) || history.isEmpty()) throw error;
                 // Attempt 1: normal overflow compaction
                 if(!forceCompactOnOverflow(base, false)) throw error;
@@ -559,8 +571,19 @@ public final class AgentRunner{
             }
         }
 
+        private static boolean isReasoningPassbackError(Throwable error){
+            if(error == null || error.getMessage() == null) return false;
+            String m = error.getMessage().toLowerCase(Locale.ROOT);
+            boolean mentionsReasoning = m.contains("reasoning_text") || m.contains("reasoning_content")
+                || m.contains("reasoning_details") || m.contains("thought_signature");
+            return mentionsReasoning && (m.contains("must be passed back") || m.contains("missing"));
+        }
+
         private String stream(LlmRequest input, List<LlmEvent> batch) throws Exception{
             check();
+            lastTurnReasoning = "";
+            lastTurnReasoningDetails = "";
+            lastTurnResponseReasoning = Collections.emptyList();
             StringBuilder text = new StringBuilder();
             StringBuilder reasoning = new StringBuilder();
             long[] lastOutput = {0};
@@ -634,6 +657,11 @@ public final class AgentRunner{
                                 request.session.recordUsage(event.promptTokens, event.completionTokens, event.cachedTokens, contextWindow);
                             }
                             emit(AgentEvent.usage(event.promptTokens, event.completionTokens, event.cachedTokens, contextWindow, progress));
+                            break;
+                        case DONE:
+                            lastTurnReasoning = event.reasoningContent();
+                            lastTurnReasoningDetails = event.reasoningDetailsJson();
+                            lastTurnResponseReasoning = event.responseReasoningItems();
                             break;
                         case ERROR:
                             throw new IllegalStateException(event.text);

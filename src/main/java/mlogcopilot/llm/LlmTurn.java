@@ -9,8 +9,16 @@ public final class LlmTurn{
     public final String text;
     public final List<LlmEvent> calls;
     public final List<String> outputs;
+    public final String reasoningContent;
+    public final String reasoningDetailsJson;
+    public final List<String> responseReasoningItems;
 
     public LlmTurn(String text, List<LlmEvent> calls, List<String> outputs){
+        this(text, calls, outputs, "", "", Collections.<String>emptyList());
+    }
+
+    public LlmTurn(String text, List<LlmEvent> calls, List<String> outputs,
+                   String reasoningContent, String reasoningDetailsJson, List<String> responseReasoningItems){
         List<LlmEvent> safeCalls = calls == null ? Collections.<LlmEvent>emptyList() : calls;
         List<String> safeOutputs = outputs == null ? Collections.<String>emptyList() : outputs;
         String safeText = text == null ? "" : text;
@@ -28,5 +36,10 @@ public final class LlmTurn{
         this.text = safeText;
         this.calls = Collections.unmodifiableList(new ArrayList<>(safeCalls));
         this.outputs = Collections.unmodifiableList(new ArrayList<>(safeOutputs));
+        this.reasoningContent = reasoningContent == null ? "" : reasoningContent;
+        this.reasoningDetailsJson = reasoningDetailsJson == null ? "" : reasoningDetailsJson;
+        this.responseReasoningItems = (responseReasoningItems == null || responseReasoningItems.isEmpty())
+            ? Collections.<String>emptyList()
+            : Collections.unmodifiableList(new ArrayList<>(responseReasoningItems));
     }
 }
