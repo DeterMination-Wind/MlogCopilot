@@ -253,9 +253,29 @@ public final class MlogValidator{
             if(target == null){
                 diagnostics.add(new MlogDiagnostic(ERROR, line.line, line.column, "Undefined jump label '" + token + "'"));
             }else if(target >= 0 && target <= line.instructionIndex && !hasWaitInRange(waitIndices, target, line.instructionIndex)){
-                diagnostics.add(new MlogDiagnostic(WARNING, line.line, line.column, "Backward jump has no wait instruction in its loop body"));
+                // Compiled LogicSugar contains many finite generator loops (for/unit tables) whose
+                // tight back-jumps are intentional; only flag explicit unconditional loops there.
+                boolean warn = !compiledFromSugar
+                    || (isUnconditionalJump(line) && !isInternalSugarLoopTarget(token));
+                if(warn){
+                    diagnostics.add(new MlogDiagnostic(WARNING, line.line, line.column, "Backward jump has no wait instruction in its loop body"));
+                }
             }
         }
+    }
+
+    private static boolean isUnconditionalJump(MlogLexer.Line line){
+        return line != null && line.tokens.size() >= 3 && "always".equals(line.tokens.get(2));
+    }
+
+    private static boolean isInternalSugarLoopTarget(String token){
+        if(token == null || !token.startsWith("__ls_")) return false;
+        return token.startsWith("__ls_up_")
+            || token.startsWith("__ls_ub_")
+            || token.contains("_for_check_")
+            || token.contains("_for_body_")
+            || token.contains("_for_continue_")
+            || token.contains("_ub_");
     }
 
     private static boolean hasWaitInRange(List<Integer> waitIndices, int start, int end){

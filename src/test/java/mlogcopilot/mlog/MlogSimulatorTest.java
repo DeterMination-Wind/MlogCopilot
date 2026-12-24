@@ -36,7 +36,7 @@ final class MlogSimulatorTest{
         assertTrue(result.getBoolean("ok"), JsonSupport.json(result));
         assertFalse(result.getBoolean("partial"));
         assertTrue(result.getBoolean("reachedStepCap"));
-        assertTrue(result.getBoolean("verified"));
+        assertFalse(result.getBoolean("verified"));
         assertTrue(result.getString("warning").contains("maxSteps"));
         assertEquals("5", result.getString("printBuffer"));
         assertFalse(result.has("skippedOps"));

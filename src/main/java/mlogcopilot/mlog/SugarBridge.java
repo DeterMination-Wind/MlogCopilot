@@ -8,6 +8,7 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -144,17 +145,19 @@ public final class SugarBridge{
     public static boolean looksLikeCodeView(String source){
         if(source == null || source.isEmpty()) return false;
         for(String raw : source.split("\n", -1)){
-            String line = raw.replace("\r", "");
-            String trimmed = line.trim();
-            if(trimmed.isEmpty() || trimmed.startsWith("#")) continue;
-            if(CODE_VIEW_PY_DEF.matcher(line).matches()
-                || CODE_VIEW_PY_FOR.matcher(line).matches()
-                || CODE_VIEW_PY_BLOCK.matcher(line).matches()
-                || CODE_VIEW_METHOD.matcher(line).find()){
-                return true;
-            }
-            String outsideStrings = line.replaceAll("\"[^\"]*\"", "\"\"");
-            if(CODE_VIEW_DOTTED.matcher(outsideStrings).find()){
+            // Strip comments and string literals first so `else:` labels, inline `# ...:` comments,
+            // and printed strings containing "if"/"ulocate(" never trigger a false positive.
+            String cleaned = stripCommentsAndStrings(raw.replace("\r", ""));
+            String trimmed = cleaned.trim();
+            if(trimmed.isEmpty()) continue;
+            // `if:`, `elif:`, `else:`, `while:` are legal Mlog jump labels. Only treat them as
+            // Python when another code-view feature is present elsewhere in the source.
+            if(trimmed.matches("(if|elif|else|while)\\s*:")) continue;
+            if(CODE_VIEW_PY_DEF.matcher(cleaned).matches()
+                || CODE_VIEW_PY_FOR.matcher(cleaned).matches()
+                || CODE_VIEW_PY_BLOCK.matcher(cleaned).matches()
+                || CODE_VIEW_METHOD.matcher(cleaned).find()
+                || CODE_VIEW_DOTTED.matcher(cleaned).find()){
                 return true;
             }
             if((trimmed.startsWith("let ") || trimmed.startsWith("auto ") || (trimmed.startsWith("const ") && trimmed.contains("=")))
@@ -163,6 +166,36 @@ public final class SugarBridge{
             }
         }
         return false;
+    }
+
+    /** Removes inline # comments and quoted string contents while keeping line structure. */
+    private static String stripCommentsAndStrings(String line){
+        if(line == null || line.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(line.length());
+        char quote = 0;
+        boolean escaped = false;
+        for(int i = 0; i < line.length(); i++){
+            char c = line.charAt(i);
+            if(quote != 0){
+                if(escaped){
+                    escaped = false;
+                }else if(c == '\\'){
+                    escaped = true;
+                }else if(c == quote){
+                    quote = 0;
+                    out.append(' ');
+                }
+                continue;
+            }
+            if(c == '\'' || c == '"'){
+                quote = c;
+                out.append(' ');
+                continue;
+            }
+            if(c == '#') break;
+            out.append(c);
+        }
+        return out.toString();
     }
 
     /** Current LogicSugar code-view language id ("ts", "cpp", or "python"), defaulting to "ts". */
@@ -186,6 +219,15 @@ public final class SugarBridge{
      * is unavailable, the source has errors, or conversion fails.
      */
     public static CodeViewResult codeViewToSugar(String source, String languageId, boolean privileged, Set<String> links){
+        return codeViewToSugar(source, languageId, privileged, links, null);
+    }
+
+    /**
+     * Same as {@link #codeViewToSugar(String, String, boolean, Set)} but can read the editor's
+     * effective LogicSugar library index when {@code editor} is provided.
+     */
+    public static CodeViewResult codeViewToSugar(String source, String languageId, boolean privileged,
+                                                 Set<String> links, Object editor){
         if(source == null || source.trim().isEmpty()) return CodeViewResult.failure("Empty LogicSugar code-view source");
         try{
             Class<?> languageClass = loadSugarClass("logicsugar.assist.ts.CodeLanguage", true);
@@ -193,9 +235,12 @@ public final class SugarBridge{
             Class<?> bridgeClass = loadSugarClass("logicsugar.assist.ts.TsBridge", true);
             Object language = languageClass.getMethod("fromId", String.class).invoke(null, languageId == null ? "ts" : languageId);
             Set<String> linked = links == null ? Collections.<String>emptySet() : new LinkedHashSet<>(links);
+            Set<String> libraryFunctions = new LinkedHashSet<>();
+            Map<String, Integer> libraryArity = new LinkedHashMap<>();
+            collectLibraryContext(editor, libraryFunctions, libraryArity);
             Object context = contextClass
                 .getConstructor(boolean.class, boolean.class, Set.class, Set.class, Map.class, languageClass)
-                .newInstance(privileged, false, linked, Collections.emptySet(), Collections.emptyMap(), language);
+                .newInstance(privileged, false, linked, libraryFunctions, libraryArity, language);
             Object result = bridgeClass.getMethod("tsToSugar", String.class, contextClass).invoke(null, source, context);
             if(result == null) return CodeViewResult.failure("LogicSugar code-view bridge returned no result");
             String firstError = firstDiagnosticError(result);
@@ -263,5 +308,51 @@ public final class SugarBridge{
             String msg = error.getMessage();
             return CompileResult.failure("LogicSugar compile error: " + (msg == null || msg.isEmpty() ? error.getClass().getSimpleName() : msg));
         }
+    }
+
+    private static void collectLibraryContext(Object editor, Set<String> names, Map<String, Integer> arity){
+        boolean found = false;
+        try{
+            if(editor != null){
+                Object effective = fieldValue(editor, "effectiveLibrary");
+                Object index = effective == null ? null : fieldValue(effective, "index");
+                found = addLibraryFunctions(index, names, arity);
+            }
+            if(!found){
+                Class<?> functionsClass = loadSugarClass("mindustry.logic.SugarFunctions", true);
+                Object local = functionsClass.getMethod("library").invoke(null);
+                addLibraryFunctions(local, names, arity);
+            }
+        }catch(Throwable ignored){
+        }
+    }
+
+    private static boolean addLibraryFunctions(Object libraryIndex, Set<String> names, Map<String, Integer> arity){
+        if(libraryIndex == null) return false;
+        Object functions = fieldValue(libraryIndex, "functions");
+        if(!(functions instanceof Map<?, ?> map) || map.isEmpty()) return false;
+        for(Map.Entry<?, ?> entry : map.entrySet()){
+            if(!(entry.getKey() instanceof String name) || entry.getValue() == null) continue;
+            Object params = fieldValue(entry.getValue(), "params");
+            int count = params instanceof java.util.Collection<?> values ? values.size() : 0;
+            names.add(name);
+            arity.put(name, count);
+        }
+        return !names.isEmpty();
+    }
+
+    private static Object fieldValue(Object target, String name){
+        if(target == null) return null;
+        for(Class<?> type = target.getClass(); type != null; type = type.getSuperclass()){
+            try{
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(target);
+            }catch(NoSuchFieldException ignored){
+            }catch(Throwable ignored){
+                return null;
+            }
+        }
+        return null;
     }
 }

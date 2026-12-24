@@ -218,8 +218,11 @@ public final class CopilotDialog{
     }
 
     private void syncTargetIfClean(){
-        String latest = readTarget();
-        if(state.base.equals(state.code) && !state.base.equals(latest)){
+        syncTargetIfClean(readTarget());
+    }
+
+    private void syncTargetIfClean(String latest){
+        if(state.base.equals(state.code) && latest != null && !state.base.equals(latest)){
             state.base = state.code = latest;
             state.undo = null;
             state.diagnostic = "";
@@ -345,7 +348,7 @@ public final class CopilotDialog{
             }catch(Throwable ignored){
             }
         }
-        return SugarBridge.codeViewToSugar(source, SugarBridge.codeStyleId(), privileged, links);
+        return SugarBridge.codeViewToSugar(source, SugarBridge.codeStyleId(), privileged, links, editor);
     }
 
     private SugarBridge.CodeViewResult currentCodeViewConversion(){
@@ -381,14 +384,15 @@ public final class CopilotDialog{
             error(tr("need-prompt"));
             return;
         }
+        SugarBridge.CodeViewResult conversion = null;
         if(editor != null && editor.isShown() && isSugarCodeMode(editor)){
-            SugarBridge.CodeViewResult converted = currentCodeViewConversion();
-            if(converted == null || !converted.ok){
-                error(converted == null || converted.error.isEmpty() ? tr("sugar-code-mode") : converted.error);
+            conversion = currentCodeViewConversion();
+            if(conversion == null || !conversion.ok){
+                error(conversion == null || conversion.error.isEmpty() ? tr("sugar-code-mode") : conversion.error);
                 return;
             }
         }
-        syncTargetIfClean();
+        syncTargetIfClean(conversion != null && conversion.ok ? conversion.sugar : readTarget());
         try{
             s.begin();
             int epoch = s.epoch;

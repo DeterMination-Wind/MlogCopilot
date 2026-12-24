@@ -358,7 +358,7 @@ public final class KnowledgeRepository{
             "mlogcopilot.kb.pack.custom-local.title",
             "Custom Local Knowledge",
             "mlogcopilot.kb.pack.custom-local.desc",
-            "User-added .md/.mlog/.txt files in mlogcopilot/knowledge.",
+            "User-added .md/.markdown/.mlog/.txt/.py/.ts/.cpp files in mlogcopilot/knowledge.",
             !entries.isEmpty(),
             false,
             KnowledgePack.SourceType.LOCAL_DIR,
@@ -505,7 +505,8 @@ public final class KnowledgeRepository{
 
     private static boolean isSupportedCustomFile(String name){
         String lower = name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".mlog") || lower.endsWith(".txt");
+        return lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".mlog")
+            || lower.endsWith(".txt") || lower.endsWith(".py") || lower.endsWith(".ts") || lower.endsWith(".cpp");
     }
 
     private static String firstHeadingOrName(String text, String fallback){

@@ -151,7 +151,7 @@ public final class MlogSimulator{
 
         boolean partial = !skippedOps.isEmpty();
         boolean reachedStepCap = runtimeError.isEmpty() && !timedOut && stepsRun >= maxSteps;
-        boolean verified = runtimeError.isEmpty() && !partial && !timedOut;
+        boolean verified = runtimeError.isEmpty() && !partial && !timedOut && !reachedStepCap;
         JsonSupport.put(out, "ok", runtimeError.isEmpty());
         if(!runtimeError.isEmpty()) JsonSupport.put(out, "error", TextUtil.limit(runtimeError, 300));
         JsonSupport.put(out, "sandboxMode", "pure-cpu");

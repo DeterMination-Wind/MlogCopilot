@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -73,6 +74,24 @@ final class KnowledgeRepositoryTest{
         Map<String, Object> blocked = repo.readEntry(enabled, false, KnowledgeRepository.PACK_MINDCODE_FUNCTIONS,
             repo.pack(KnowledgeRepository.PACK_MINDCODE_FUNCTIONS).entries.get(0).entryId, 0);
         assertTrue(blocked.containsKey("error"));
+    }
+
+    @Test
+    void loadsPythonAndTypeScriptCustomKnowledgeFiles(@TempDir Path tempDir) throws Exception{
+        Files.writeString(tempDir.resolve("unit-demo.py"),
+            "def recover():\n  ubind(@flare)\n  break\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("unit-demo.ts"),
+            "const squad = unitpool(6);\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("notes.md"), "# Notes\nUseful notes.\n", StandardCharsets.UTF_8);
+
+        KnowledgeRepository repo = new KnowledgeRepository(tempDir.toFile());
+        KnowledgePack custom = repo.pack(KnowledgeRepository.PACK_CUSTOM_LOCAL);
+        assertNotNull(custom);
+        assertEquals(3, custom.entries.size());
+        assertNotNull(custom.findEntry("unit-demo"));
+        assertNotNull(custom.findEntry("unit-demo-2"));
+        assertNotNull(custom.findEntry("notes"));
+        assertEquals("unit-demo.py", custom.findEntry("unit-demo").tags.get(1));
     }
 
     @Test
