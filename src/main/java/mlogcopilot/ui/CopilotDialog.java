@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import static mlogcopilot.ui.Session.*;
 
 /** Owns the target and workflow, independently of both the workbench and HUD. */
@@ -297,10 +298,61 @@ public final class CopilotDialog{
 
     private String readTarget(){
         if(editor != null && editor.isShown()){
+            if(isSugarCodeMode(editor)){
+                String raw = readCodeViewSource(editor);
+                if(raw != null){
+                    SugarBridge.CodeViewResult converted = convertCodeView(raw);
+                    if(converted.ok) return converted.sugar;
+                    return raw;
+                }
+            }
             String saved = editor.canvas.save();
             if(saved != null) return saved;
         }
         return processor == null || processor.code == null ? "" : processor.code;
+    }
+
+    private static Field declaredField(Class<?> owner, String name){
+        for(Class<?> type = owner; type != null; type = type.getSuperclass()){
+            try{
+                return type.getDeclaredField(name);
+            }catch(NoSuchFieldException ignored){
+            }
+        }
+        return null;
+    }
+
+    private static String readCodeViewSource(LogicDialog target){
+        if(target == null) return null;
+        try{
+            Field field = declaredField(target.getClass(), "tsCodeView");
+            if(field == null) return null;
+            field.setAccessible(true);
+            Object view = field.get(target);
+            if(view == null) return null;
+            Object code = view.getClass().getMethod("getCode").invoke(view);
+            return code instanceof String ? (String)code : null;
+        }catch(Throwable ignored){
+            return null;
+        }
+    }
+
+    private SugarBridge.CodeViewResult convertCodeView(String source){
+        Set<String> links = null;
+        if(processor != null && processor.isValid()){
+            try{
+                links = new HashSet<>(ProcessorSnapshot.from(processor).linkNames());
+            }catch(Throwable ignored){
+            }
+        }
+        return SugarBridge.codeViewToSugar(source, SugarBridge.codeStyleId(), privileged, links);
+    }
+
+    private SugarBridge.CodeViewResult currentCodeViewConversion(){
+        if(editor == null || !editor.isShown() || !isSugarCodeMode(editor)) return null;
+        String raw = readCodeViewSource(editor);
+        if(raw == null) return SugarBridge.CodeViewResult.failure("Could not read LogicSugar code-view source; switch to Block Mode and try again.");
+        return convertCodeView(raw);
     }
 
     boolean writable(){
@@ -329,6 +381,14 @@ public final class CopilotDialog{
             error(tr("need-prompt"));
             return;
         }
+        if(editor != null && editor.isShown() && isSugarCodeMode(editor)){
+            SugarBridge.CodeViewResult converted = currentCodeViewConversion();
+            if(converted == null || !converted.ok){
+                error(converted == null || converted.error.isEmpty() ? tr("sugar-code-mode") : converted.error);
+                return;
+            }
+        }
+        syncTargetIfClean();
         try{
             s.begin();
             int epoch = s.epoch;

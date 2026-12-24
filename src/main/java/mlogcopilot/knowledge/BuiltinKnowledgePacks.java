@@ -43,17 +43,18 @@ final class BuiltinKnowledgePacks{
         entries.add(new KnowledgeEntry(
             packId,
             "unit-ownership-flags",
-            "Unit ownership flags, @controller checks & dead-unit recovery",
+            "Unit ownership flags, @controlled checks & dead-unit recovery",
             "Preventing multiple processors from fighting over the same unit and cleaning up dead units.",
             Arrays.asList("unit", "flag", "controller", "ubind", "ucontrol", "unbind", "dead", "multi-processor"),
             "# Unit Ownership, Flags & Multi-Processor Safety\n"
-                + "1. **Unique processor ID flag**: Use `op mul uid @thisx 100000` + `op add uid uid @thisy` + `op add uid uid 1` (never `0`, since `0` means unflagged/free). This guarantees two processors on the same map never collide.\n"
+                + "1. **Unique processor ID flag**: `floor(@thisx) * 1000 + floor(@thisy) + 1` (never `0`, since `0` means unflagged/free). In mlog: `op floor x @thisx 0`; `op mul uid x 1000`; `op floor y @thisy 0`; `op add uid uid y`; `op add uid uid 1`. This matches LogicSugar's `__ls_ub_uid` and guarantees two processors on the same map never collide.\n"
                 + "2. **Claiming an idle unit**: Before claiming `@unit`, check:\n"
                 + "   - `sensor dead @unit @dead` (must be `0`)\n"
-                + "   - `sensor flag @unit @flag` (must be `0`, or already equal to `uid`)\n"
-                + "   - `sensor ctrl @unit @controller` (must be `@unit` itself or `@this`; if controlled by a player or another processor, skip!)\n"
+                + "   - `sensor flag @unit @flag` (must be `0`, or already equal to your `uid`)\n"
+                + "   - `sensor ctrl @unit @controlled` (must be `0` for a free unit; `1`=processor, `2`=player, `3`=command. Do NOT rely on `@controller` for this: it returns a controlling building only for LogicAI and returns the unit itself for free/player units.)\n"
                 + "3. **Re-validating held units**: Before issuing `ucontrol` to a previously stored unit handle `u`, always re-check `sensor dead u @dead` and `sensor flag u @flag` (if `dead != 0` or `flag != uid`, clear the slot and recruit a replacement).\n"
-                + "4. **Releasing units**: Always call `ucontrol flag 0` and `ucontrol unbind` when releasing a unit so other processors or players can use it.\n",
+                + "4. **Releasing units**: Always call `ucontrol flag 0` and `ucontrol unbind` when releasing a unit so other processors or players can use it.\n"
+                + "5. **Custom flag layouts**: If a program uses its own `@unit.flag` numbering (for example a header like `123` plus slot `mod 1000`), that is a separate protocol from LogicSugar's `__ls_ub_uid` ownership. Do not mix custom flags with `unitbind`/`unitnext`/`unitfor`/`unitpool` ownership cards on the same units; those cards only recognize nonzero flags equal to `__ls_ub_uid`. Pick one protocol and keep it consistent.\n",
             false
         ));
 
@@ -134,7 +135,7 @@ final class BuiltinKnowledgePacks{
             "Preferred encapsulated unit control & unit pool blocks with automatic flagging and death recovery.",
             Arrays.asList("unitbind", "unitnext", "unitfor", "unitfree", "unitpool", "unitpoolop", "flaglayout", "unit", "ubind"),
             "# LogicSugar Advanced Unit Control Blocks (PREFERRED)\n"
-                + "LogicSugar automatically assigns a unique processor flag `__ls_ub_uid = @thisx * 100000 + @thisy + 1` (`0` = free), preventing multi-processor fights and handling dead-unit recovery.\n\n"
+                + "LogicSugar automatically assigns a unique processor flag `__ls_ub_uid = floor(@thisx) * 1000 + floor(@thisy) + 1` (`0` = free), preventing multi-processor fights and handling dead-unit recovery. Do not mix this protocol with custom `@unit.flag` header/slot numbering on the same units.\n\n"
                 + "## 1. Single-Unit Control\n"
                 + "- `unitbind <type> <var> [normal|strict|force]`\n"
                 + "  Persistently claims 1 free unit of `<type>` into `<var>` (re-checks held unit on re-entry; recruits new one if dead/lost). Mode defaults to `normal` (omit when normal; `strict` requires `flag==0`; `force` steals).\n"
@@ -305,8 +306,8 @@ final class BuiltinKnowledgePacks{
                 + "blockend\n"
                 + "```\n"
                 + "## Vanilla Mlog Checklist\n"
-                + "- Always compute unique `uid = @thisx * 100000 + @thisy + 1`.\n"
-                + "- Check `strictEqual @unit null`, `sensor dead @unit @dead`, `sensor ctrl @unit @controller`, and `sensor f @unit @flag`.\n"
+                + "- Always compute unique `uid = floor(@thisx) * 1000 + floor(@thisy) + 1`.\n"
+                + "- Check `strictEqual @unit null`, `sensor dead @unit @dead`, `sensor ctrl @unit @controlled`, and `sensor f @unit @flag`.\n"
                 + "- If unit carries the wrong item (`sensor curItem @unit @firstItem`), drop it back to `core` before `itemTake`.\n",
             false
         ));

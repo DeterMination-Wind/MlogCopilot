@@ -28,8 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Android API 14 compatible.
  */
 public final class MlogSimulator{
-    public static final int DEFAULT_MAX_STEPS = 120;
-    public static final int HARD_MAX_STEPS = 500;
+    public static final int DEFAULT_MAX_STEPS = 1000;
+    public static final int HARD_MAX_STEPS = 4000;
     private static final int MAX_SOURCE_CHARS = 128 * 1024;
     private static final long MAX_WALL_NANOS = 80_000_000L; // 80ms hard wall-clock budget
     private static final long MAIN_THREAD_ASSEMBLE_TIMEOUT_MS = 5000L;
@@ -149,6 +149,9 @@ public final class MlogSimulator{
             }
         }
 
+        boolean partial = !skippedOps.isEmpty();
+        boolean reachedStepCap = runtimeError.isEmpty() && !timedOut && stepsRun >= maxSteps;
+        boolean verified = runtimeError.isEmpty() && !partial && !timedOut;
         JsonSupport.put(out, "ok", runtimeError.isEmpty());
         if(!runtimeError.isEmpty()) JsonSupport.put(out, "error", TextUtil.limit(runtimeError, 300));
         JsonSupport.put(out, "sandboxMode", "pure-cpu");
@@ -158,7 +161,18 @@ public final class MlogSimulator{
         JsonSupport.put(out, "finalCounter", exec.counter == null ? 0 : (int)exec.counter.numval);
         JsonSupport.put(out, "loopWraps", wraps);
         JsonSupport.put(out, "timedOut", timedOut);
+        JsonSupport.put(out, "partial", partial);
+        JsonSupport.put(out, "reachedStepCap", reachedStepCap);
+        JsonSupport.put(out, "verified", verified);
         JsonSupport.put(out, "printBuffer", TextUtil.limit(exec.textBuffer == null ? "" : exec.textBuffer.toString(), 400));
+
+        if(partial){
+            JsonSupport.put(out, "warning", "World/unit/sensor instructions were stubbed (see skippedOps), so their behavior and control flow were NOT simulated. Do not treat ok=true as verification of unit or world logic.");
+        }else if(timedOut){
+            JsonSupport.put(out, "warning", "Simulation hit its wall-clock limit before finishing; result is incomplete.");
+        }else if(reachedStepCap){
+            JsonSupport.put(out, "warning", "Simulation stopped at maxSteps=" + maxSteps + " and may be incomplete; increase maxSteps or reason about the loop bound manually.");
+        }
 
         if(!skippedOps.isEmpty()){
             JsonValue skipped = JsonSupport.array();
@@ -226,6 +240,10 @@ public final class MlogSimulator{
     private static AssemblyOutcome assembleNow(String rawCode){
         String code = rawCode;
         boolean compiledFromSugar = false;
+        if(SugarBridge.looksLikeCodeView(code)){
+            return new AssemblyOutcome(null, false,
+                "Source looks like LogicSugar code-view syntax (Python/TS/C++), not block-sugar or vanilla Mlog. Translate it first.");
+        }
         if(SugarBridge.containsSugar(code)){
             if(!SugarBridge.isAvailable()){
                 return new AssemblyOutcome(null, false, "Program uses LogicSugar statements, but LogicSugar mod is not installed.");

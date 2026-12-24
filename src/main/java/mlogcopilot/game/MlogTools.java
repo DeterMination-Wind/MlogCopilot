@@ -11,6 +11,7 @@ import mlogcopilot.mlog.MlogLexer;
 import mlogcopilot.mlog.MlogPatch;
 import mlogcopilot.mlog.MlogValidationResult;
 import mlogcopilot.mlog.MlogValidator;
+import mlogcopilot.mlog.SugarBridge;
 import mlogcopilot.util.Hashing;
 import mlogcopilot.util.TextUtil;
 
@@ -82,17 +83,33 @@ final class MlogTools{
     }
 
     static JsonValue analyze(GameSnapshot snapshot, JsonValue args){
-        MlogLexer.Source source = MlogLexer.scan(code(snapshot, args));
+        String source = code(snapshot, args);
+        if(SugarBridge.looksLikeCodeView(source)){
+            throw new IllegalArgumentException("Source looks like LogicSugar code-view syntax (Python/TS/C++), not block-sugar or vanilla Mlog");
+        }
+        String analysisCode = source;
+        boolean compiledFromSugar = false;
+        if(SugarBridge.containsSugar(source)){
+            if(!SugarBridge.isAvailable()){
+                throw new IllegalArgumentException("Program uses LogicSugar statements, but LogicSugar mod is not installed.");
+            }
+            SugarBridge.CompileResult compiled = SugarBridge.compile(source);
+            if(!compiled.ok) throw new IllegalArgumentException(compiled.error);
+            analysisCode = compiled.compiled;
+            compiledFromSugar = true;
+        }
+        MlogLexer.Source sourceInfo = MlogLexer.scan(analysisCode);
         JsonValue result = object(), counts = object(), jumps = array();
         int budget = Math.min(1000, mindustry.logic.LExecutor.maxInstructions);
-        put(result, "instructions", source.instructionCount);
+        put(result, "compiledFromSugar", compiledFromSugar);
+        put(result, "instructions", sourceInfo.instructionCount);
         put(result, "instructionLimit", budget);
-        put(result, "remaining", budget - source.instructionCount);
-        put(result, "labels", source.labelCount);
+        put(result, "remaining", budget - sourceInfo.instructionCount);
+        put(result, "labels", sourceInfo.labelCount);
         put(result, "labelLimit", MlogValidator.MAX_LABELS);
         Map<String,Integer> ops = new LinkedHashMap<>();
         int jumpCount = 0;
-        for(MlogLexer.Line line : source.lines){
+        for(MlogLexer.Line line : sourceInfo.lines){
             if(!line.isInstruction()) continue;
             String op = line.tokens.get(0);
             ops.put(op, ops.containsKey(op) ? ops.get(op) + 1 : 1);
@@ -105,7 +122,7 @@ final class MlogTools{
             String name = line.tokens.get(1);
             Integer target;
             try{ target = Integer.parseInt(name); }
-            catch(NumberFormatException notNumeric){ target = source.labels.get(name); }
+            catch(NumberFormatException notNumeric){ target = sourceInfo.labels.get(name); }
             if(target == null){
                 put(jump, "unresolved", TextUtil.limit(name, 48));
             }else{

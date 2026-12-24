@@ -2,17 +2,18 @@ package mlogcopilot.game;
 
 import arc.struct.Seq;
 import mindustry.Vars;
-import mindustry.game.Rules;
 import mindustry.ctype.MappableContent;
+import mindustry.ctype.UnlockableContent;
+import mindustry.game.Rules;
 import mindustry.gen.Building;
 import mindustry.gen.Groups;
-import java.util.Comparator;
-import java.util.IdentityHashMap;
 import mindustry.world.Tile;
 import mindustry.world.blocks.logic.LogicBlock;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,20 +29,36 @@ public final class GameSnapshot{
     public final boolean multiplayer;
     public final boolean allowEditWorldProcessors;
     public final boolean allowLogicData;
+    public final boolean logicUnitControl;
+    public final boolean logicUnitBuild;
+    public final boolean logicUnitDeconstruct;
+    public final boolean disableWorldProcessors;
+    public final boolean worldProcessorPlayerLink;
     public final Map<String, TileSnapshot> tiles;
     public final List<BuildingSnapshot> buildings;
     public final List<ProcessorSnapshot> processors;
     public final List<UnitSnapshot> units;
     public final ProcessorSnapshot focusedProcessor;
-    public final List<String> content;
+    public final List<ContentSnapshot> content;
 
-    private GameSnapshot(int width, int height, boolean editor, boolean multiplayer, boolean allowEditWorldProcessors, boolean allowLogicData, Map<String, TileSnapshot> tiles, List<BuildingSnapshot> buildings, List<ProcessorSnapshot> processors, List<UnitSnapshot> units, ProcessorSnapshot focusedProcessor, List<String> content){
+    GameSnapshot(int width, int height, boolean editor, boolean multiplayer,
+                 boolean allowEditWorldProcessors, boolean allowLogicData,
+                 boolean logicUnitControl, boolean logicUnitBuild, boolean logicUnitDeconstruct,
+                 boolean disableWorldProcessors, boolean worldProcessorPlayerLink,
+                 Map<String, TileSnapshot> tiles, List<BuildingSnapshot> buildings,
+                 List<ProcessorSnapshot> processors, List<UnitSnapshot> units,
+                 ProcessorSnapshot focusedProcessor, List<ContentSnapshot> content){
         this.width = width;
         this.height = height;
         this.editor = editor;
         this.multiplayer = multiplayer;
         this.allowEditWorldProcessors = allowEditWorldProcessors;
         this.allowLogicData = allowLogicData;
+        this.logicUnitControl = logicUnitControl;
+        this.logicUnitBuild = logicUnitBuild;
+        this.logicUnitDeconstruct = logicUnitDeconstruct;
+        this.disableWorldProcessors = disableWorldProcessors;
+        this.worldProcessorPlayerLink = worldProcessorPlayerLink;
         this.tiles = Collections.unmodifiableMap(tiles);
         this.buildings = Collections.unmodifiableList(buildings);
         this.processors = Collections.unmodifiableList(processors);
@@ -51,7 +68,11 @@ public final class GameSnapshot{
     }
 
     public static GameSnapshot empty(){
-        return new GameSnapshot(0, 0, false, false, false, false, new LinkedHashMap<String, TileSnapshot>(), new ArrayList<BuildingSnapshot>(), new ArrayList<ProcessorSnapshot>(), new ArrayList<UnitSnapshot>(), null, new ArrayList<String>());
+        return new GameSnapshot(0, 0, false, false, false, false,
+            true, true, false, false, true,
+            new LinkedHashMap<String, TileSnapshot>(), new ArrayList<BuildingSnapshot>(),
+            new ArrayList<ProcessorSnapshot>(), new ArrayList<UnitSnapshot>(), null,
+            new ArrayList<ContentSnapshot>());
     }
 
     public static GameSnapshot capture(LogicBlock.LogicBuild focus){
@@ -98,14 +119,16 @@ public final class GameSnapshot{
         List<UnitSnapshot> units = new ArrayList<UnitSnapshot>();
         Groups.unit.each(unit -> {
             if(units.size() >= MAX_UNITS) return;
-            units.add(new UnitSnapshot(unit.id, unit.type == null ? "" : unit.type.name, unit.team == null ? "" : unit.team.name, unit.x, unit.y, unit.health));
+            String type = unit.type == null ? "" : unit.type.name;
+            String localized = unit.type == null || unit.type.localizedName == null ? "" : unit.type.localizedName;
+            units.add(new UnitSnapshot(unit.id, type, localized, unit.team == null ? "" : unit.team.name, unit.x, unit.y, unit.health));
         });
-        List<String> content = new ArrayList<String>();
+        List<ContentSnapshot> content = new ArrayList<ContentSnapshot>();
         if(Vars.content != null){
-            content.addAll(names(Vars.content.blocks()));
-            content.addAll(names(Vars.content.units()));
-            content.addAll(names(Vars.content.items()));
-            content.addAll(names(Vars.content.liquids()));
+            addContent(content, Vars.content.units(), "unit");
+            addContent(content, Vars.content.blocks(), "block");
+            addContent(content, Vars.content.items(), "item");
+            addContent(content, Vars.content.liquids(), "liquid");
         }
         Collections.sort(processors, new Comparator<ProcessorSnapshot>(){
             @Override public int compare(ProcessorSnapshot a, ProcessorSnapshot b){
@@ -113,7 +136,17 @@ public final class GameSnapshot{
                 return a.x < b.x ? -1 : (a.x > b.x ? 1 : 0);
             }
         });
-        return new GameSnapshot(width, height, rules != null && rules.editor, Vars.net != null && Vars.net.active(), rules != null && rules.allowEditWorldProcessors, rules != null && rules.allowLogicData, tiles, buildings, processors, units, focused, content);
+        return new GameSnapshot(width, height,
+            rules != null && rules.editor,
+            Vars.net != null && Vars.net.active(),
+            rules != null && rules.allowEditWorldProcessors,
+            rules != null && rules.allowLogicData,
+            rules == null || rules.logicUnitControl,
+            rules == null || rules.logicUnitBuild,
+            rules != null && rules.logicUnitDeconstruct,
+            rules != null && rules.disableWorldProcessors,
+            rules == null || rules.worldProcessorPlayerLink,
+            tiles, buildings, processors, units, focused, content);
     }
 
     public TileSnapshot tile(int x, int y){
@@ -136,13 +169,12 @@ public final class GameSnapshot{
         return snapshot;
     }
 
-    private static <T extends MappableContent> List<String> names(Seq<T> values){
-        List<String> result = new ArrayList<String>();
-        if(values != null){
-            for(T value : values){
-                if(value != null) result.add(value.name);
-            }
+    private static void addContent(List<ContentSnapshot> result, Seq<? extends MappableContent> values, String kind){
+        if(values == null) return;
+        for(MappableContent value : values){
+            if(value == null) continue;
+            String localized = value instanceof UnlockableContent u && u.localizedName != null ? u.localizedName : "";
+            result.add(new ContentSnapshot(value.name, localized, kind));
         }
-        return result;
     }
 }

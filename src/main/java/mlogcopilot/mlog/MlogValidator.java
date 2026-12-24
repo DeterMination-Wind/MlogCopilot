@@ -73,6 +73,12 @@ public final class MlogValidator{
             diagnostics.add(new MlogDiagnostic(ERROR, 0, 1, "Source exceeds " + MAX_SOURCE_BYTES + " UTF-8 bytes"));
             return new MlogValidationResult(code, 0, diagnostics);
         }
+        if(SugarBridge.looksLikeCodeView(code)){
+            diagnostics.add(new MlogDiagnostic(ERROR, 0, 1,
+                "Source looks like LogicSugar code-view syntax (Python/TS/C++), not block-sugar or vanilla Mlog. "
+                    + "Translate it to LogicSugar blocks/vanilla Mlog, or switch LogicSugar to Block Mode and run again."));
+            return new MlogValidationResult(code, 0, diagnostics);
+        }
         if(SugarBridge.containsSugar(code)){
             return validateSugar(code, privileged, knowledge, linkNames);
         }
@@ -246,7 +252,7 @@ public final class MlogValidator{
             }
             if(target == null){
                 diagnostics.add(new MlogDiagnostic(ERROR, line.line, line.column, "Undefined jump label '" + token + "'"));
-            }else if(!compiledFromSugar && target >= 0 && target <= line.instructionIndex && !hasWaitInRange(waitIndices, target, line.instructionIndex)){
+            }else if(target >= 0 && target <= line.instructionIndex && !hasWaitInRange(waitIndices, target, line.instructionIndex)){
                 diagnostics.add(new MlogDiagnostic(WARNING, line.line, line.column, "Backward jump has no wait instruction in its loop body"));
             }
         }

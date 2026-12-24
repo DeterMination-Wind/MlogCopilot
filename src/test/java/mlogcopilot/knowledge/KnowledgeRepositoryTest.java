@@ -58,6 +58,18 @@ final class KnowledgeRepositoryTest{
         assertFalse(read.containsKey("error"));
         assertTrue(String.valueOf(read.get("content")).contains("unitpoolop"));
 
+        KnowledgePack pitfalls = repo.pack(KnowledgeRepository.PACK_CORE_PITFALLS);
+        KnowledgeEntry ownership = pitfalls.findEntry("unit-ownership-flags");
+        assertNotNull(ownership);
+        assertFalse(ownership.content.contains("100000"));
+        assertTrue(ownership.content.contains("floor(@thisx) * 1000"));
+        assertTrue(ownership.content.contains("@controlled"));
+        assertTrue(ownership.content.contains("Custom flag layouts"));
+        KnowledgeEntry blocks = repo.pack(KnowledgeRepository.PACK_LOGICSUGAR_BLOCKS).findEntry("unit-control-blocks");
+        assertNotNull(blocks);
+        assertFalse(blocks.content.contains("100000"));
+        assertTrue(blocks.content.contains("floor(@thisx) * 1000"));
+
         Map<String, Object> blocked = repo.readEntry(enabled, false, KnowledgeRepository.PACK_MINDCODE_FUNCTIONS,
             repo.pack(KnowledgeRepository.PACK_MINDCODE_FUNCTIONS).entries.get(0).entryId, 0);
         assertTrue(blocked.containsKey("error"));

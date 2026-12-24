@@ -19,22 +19,22 @@ public final class BuiltinGameTools{
     public static List<GameTool> all(){
         List<GameTool> tools = new ArrayList<>();
         tools.add(new SimpleTool("get_game_context", "Read captured map bounds, counts and focused processor summary.", schema(), BuiltinGameTools::context));
-        tools.add(new SimpleTool("get_rules", "Read current rules relevant to logic processors.", schema(), BuiltinGameTools::rules));
+        tools.add(new SimpleTool("get_rules", "Read current rules relevant to logic processors, including unit control/build/deconstruct permissions.", schema(), BuiltinGameTools::rules));
         tools.add(new SimpleTool("inspect_tile", "Inspect one captured tile by tile coordinates.", schema("x", "y"), BuiltinGameTools::tile));
         tools.add(new SimpleTool("inspect_region", "Page captured tiles in an inclusive rectangle. Use nextOffset to continue.", schema("x", "y", "x2", "y2", "offset?"), BuiltinGameTools::region));
         tools.add(new SimpleTool("list_buildings", "Page captured buildings. Optional query matches a block name.", schema("offset?", "query?"), BuiltinGameTools::buildings));
         tools.add(new SimpleTool("inspect_processor", "Inspect focused processor (including runtime vars, counter, printBuffer, and linked memory) or another processor by id.", schema("id?", "offset?", "linkOffset?"), BuiltinGameTools::processor));
         tools.add(new SimpleTool("list_processors", "Page captured processor summaries in tile order.", schema("offset?"), BuiltinGameTools::processors));
-        tools.add(new SimpleTool("count_units", "Count captured units grouped by team and type.", schema(), BuiltinGameTools::countUnits));
-        tools.add(new SimpleTool("list_units", "Page captured units in world coordinates. Optional query matches a type.", schema("offset?", "query?"), BuiltinGameTools::units));
-        tools.add(new SimpleTool("list_content", "Search game content names by substring, optionally paging with offset.", schema("offset?", "query?"), BuiltinGameTools::content));
-        tools.add(new SimpleTool("get_mlog_reference", "Read Mlog instruction parameter signatures, built-in variables, constants, enums, and gotchas. Optional query filters by instruction, variable, or keyword.", schema("query?"), (snapshot, args) -> MlogKnowledgeBase.generate().queryJson(args.getString("query", ""))));
+        tools.add(new SimpleTool("count_units", "Count captured units grouped by team and type, with localized type names.", schema(), BuiltinGameTools::countUnits));
+        tools.add(new SimpleTool("list_units", "Page captured units in world coordinates. Optional query matches internal or localized type name.", schema("offset?", "query?"), BuiltinGameTools::units));
+        tools.add(new SimpleTool("list_content", "Search game content by internal or localized name (e.g. cyerce or 江豚), optionally paging with offset. Returns name, localizedName and kind.", schema("offset?", "query?"), BuiltinGameTools::content));
+        tools.add(new SimpleTool("get_mlog_reference", "Read Mlog instruction parameter signatures, built-in variables, constants, enums, gotchas, and matching content/unit names. Optional query filters by instruction, variable, keyword, or localized content name.", schema("query?"), BuiltinGameTools::reference));
         tools.add(new SimpleTool("validate_mlog", "Check code with the game parser, assembler, instruction and storage budgets. Defaults to focused code. world only applies without a focus.", schema("code?", "world?"), MlogTools::validate));
         tools.add(new SimpleTool("analyze_mlog", "Count source operations, labels and jumps before parser truncation. Jump indices are zero based. Defaults to focused code.", schema("code?"), MlogTools::analyze));
         tools.add(new SimpleTool("check_mlog_links", "Compare read/write, printflush, drawflush and getlink operands to actual processor links. Defaults to focused code.", schema("code?"), MlogTools::links));
         tools.add(new SimpleTool("preview_mlog_patch", "Preview replacing physical lines [start,end), zero based, without writing. Supply code or use focused code. Optional baseHash guards stale sources.", schema("code?", "start", "end", "replacement", "baseHash?"), MlogTools::patch));
         tools.add(new SimpleTool("plan_module", "Find empty processors and their links in an inclusive tile rectangle. Does not modify the map.", schema("x", "y", "x2", "y2", "offset?"), BuiltinGameTools::module));
-        tools.add(new SimpleTool("simulate_mlog", "Dry-run Mlog/LogicSugar in an isolated offline LExecutor sandbox (zero world side effects). Returns printBuffer, final vars, stepsRun, and errors. Optional mockVars JSON string.", schema("code?", "maxSteps?", "mockVars?", "world?"), MlogTools::simulate));
+        tools.add(new SimpleTool("simulate_mlog", "Dry-run Mlog/LogicSugar in an isolated offline LExecutor sandbox (zero world side effects). ok means no runtime error only; world/unit/sensor ops are stubbed and reported as partial=true, verified=false; reachedStepCap=true means execution stopped at maxSteps. Returns printBuffer, final vars, stepsRun, skippedOps, and warnings. Optional mockVars JSON string.", schema("code?", "maxSteps?", "mockVars?", "world?"), MlogTools::simulate));
         tools.add(new SimpleTool("search_code", "Search lines in the focused processor code by case-insensitive substring and return 0-based line numbers.", schema("query"), BuiltinGameTools::searchCode));
         return tools;
     }
@@ -152,6 +152,11 @@ public final class BuiltinGameTools{
         put(value, "multiplayer", snapshot.multiplayer);
         put(value, "allowEditWorldProcessors", snapshot.allowEditWorldProcessors);
         put(value, "allowLogicData", snapshot.allowLogicData);
+        put(value, "logicUnitControl", snapshot.logicUnitControl);
+        put(value, "logicUnitBuild", snapshot.logicUnitBuild);
+        put(value, "logicUnitDeconstruct", snapshot.logicUnitDeconstruct);
+        put(value, "disableWorldProcessors", snapshot.disableWorldProcessors);
+        put(value, "worldProcessorPlayerLink", snapshot.worldProcessorPlayerLink);
         return value;
     }
 
@@ -177,8 +182,16 @@ public final class BuiltinGameTools{
     }
 
     private static boolean matches(String name, JsonValue args){
-        String query = args.getString("query", "");
-        return query.isEmpty() || name.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT));
+        if(name == null) return false;
+        String query = args.getString("query", "").trim();
+        if(query.isEmpty()) return true;
+        return name.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean matches(String name, String localizedName, JsonValue args){
+        if(matches(name, args)) return true;
+        String query = args.getString("query", "").trim();
+        return query.isEmpty() || (localizedName != null && localizedName.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT)));
     }
 
     private static JsonValue buildings(GameSnapshot snapshot, JsonValue args){
@@ -254,10 +267,14 @@ public final class BuiltinGameTools{
 
     private static JsonValue countUnits(GameSnapshot snapshot, JsonValue args){
         Map<String, Map<String,Integer>> teams = new TreeMap<>();
+        Map<String, String> localizedNames = new TreeMap<>();
         for(UnitSnapshot unit : snapshot.units){
             Map<String,Integer> counts = teams.get(unit.team);
             if(counts == null) teams.put(unit.team, counts = new TreeMap<>());
             counts.put(unit.type, counts.containsKey(unit.type) ? counts.get(unit.type) + 1 : 1);
+            if(unit.typeLocalizedName != null && !unit.typeLocalizedName.isEmpty()){
+                localizedNames.put(unit.type, unit.typeLocalizedName);
+            }
         }
         JsonValue result = object(), grouped = object();
         put(result, "count", snapshot.units.size());
@@ -267,16 +284,24 @@ public final class BuiltinGameTools{
             put(grouped, team.getKey(), types);
         }
         put(result, "byTeamAndType", grouped);
+        if(!localizedNames.isEmpty()){
+            JsonValue localized = object();
+            for(var entry : localizedNames.entrySet()) put(localized, entry.getKey(), entry.getValue());
+            put(result, "localizedNames", localized);
+        }
         return result;
     }
 
     private static JsonValue units(GameSnapshot snapshot, JsonValue args){
         Page page = new Page(args, "units", 48);
         for(UnitSnapshot unit : snapshot.units){
-            if(!matches(unit.type, args) || !page.include()) continue;
+            if(!matches(unit.type, unit.typeLocalizedName, args) || !page.include()) continue;
             JsonValue value = object();
             put(value, "id", unit.id);
             put(value, "type", unit.type);
+            if(unit.typeLocalizedName != null && !unit.typeLocalizedName.isEmpty()){
+                put(value, "typeLocalizedName", unit.typeLocalizedName);
+            }
             put(value, "team", unit.team);
             put(value, "x", unit.x);
             put(value, "y", unit.y);
@@ -288,10 +313,36 @@ public final class BuiltinGameTools{
 
     private static JsonValue content(GameSnapshot snapshot, JsonValue args){
         Page page = new Page(args, "content", 128);
-        for(String value : snapshot.content){
-            if(matches(value, args) && page.include()) append(page.values, new JsonValue(value));
+        String query = args.getString("query", "");
+        for(ContentSnapshot entry : snapshot.content){
+            if(entry.matches(query) && page.include()){
+                JsonValue value = object();
+                put(value, "name", entry.name);
+                put(value, "localizedName", entry.localizedName);
+                put(value, "kind", entry.kind);
+                append(page.values, value);
+            }
         }
         return page.finish();
+    }
+
+    private static JsonValue reference(GameSnapshot snapshot, JsonValue args){
+        String query = args.getString("query", "");
+        JsonValue result = MlogKnowledgeBase.generate().queryJson(query);
+        if(snapshot != null && query != null && !query.trim().isEmpty()){
+            JsonValue matches = array();
+            for(ContentSnapshot entry : snapshot.content){
+                if(!entry.matches(query)) continue;
+                if(matches.size >= 16) break;
+                JsonValue item = object();
+                put(item, "name", entry.name);
+                put(item, "localizedName", entry.localizedName);
+                put(item, "kind", entry.kind);
+                append(matches, item);
+            }
+            if(matches.size > 0) put(result, "contentMatches", matches);
+        }
+        return result;
     }
 
     private static JsonValue module(GameSnapshot snapshot, JsonValue args){
